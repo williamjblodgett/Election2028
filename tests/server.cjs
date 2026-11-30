@@ -7,9 +7,11 @@ const types = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css',
 const server = http.createServer((req, res) => {
   let requested;
   try {requested=decodeURIComponent(req.url.split('?')[0]);}catch(_){res.writeHead(400);res.end('Bad request');return;}
-  const relative = requested === '/' ? 'index.html' : requested.replace(/^\/+/, '');
-  let target = path.resolve(root, relative);
-  if (!target.startsWith(root+path.sep) || !fs.existsSync(target)) {
+  const alias = requested.match(/^\/(?:Election2028|dist)(?:\/|$)/);
+  const servedRoot = alias || process.env.ELECTION_SERVE_DIST === '1' ? path.join(root, 'dist') : root;
+  const relative = (alias ? requested.slice(alias[0].length) : requested).replace(/^\/+/, '') || 'index.html';
+  let target = path.resolve(servedRoot, relative);
+  if (!target.startsWith(servedRoot + path.sep) || !fs.existsSync(target)) {
     res.writeHead(404); res.end('Not found'); return;
   }
   if(fs.statSync(target).isDirectory()) target=path.join(target,'index.html');

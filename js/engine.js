@@ -5,7 +5,7 @@
 
 window.GameEngine = {
 
-    SAVE_VERSION: 5,
+    SAVE_VERSION: 6,
 
     // ═══════════════════════════════════════════════
     // GAME STATE
@@ -121,15 +121,18 @@ window.GameEngine = {
     },
 
     /** All authored game systems should use this instead of window.GameEngine.random(). */
-    random() {
+    random(stream = 'simulation') {
         if (!this.state) return Math.random();
         if (!this.state.rng) this.state.rng = { seed: window.GameRandom.createSeed(), cursor: 0 };
-        return window.GameRandom.next(this.state.rng);
+        return window.GameRandom.next(window.GameRandom.stream(this.state, stream));
     },
 
     setSeed(seed) {
         if (!this.state) this.state = this.createFreshState();
         this.state.rng = { seed: (Number(seed) >>> 0) || 1, cursor: 0 };
+        this.state.initialSeed = this.state.rng.seed;
+        this.state.randomStreams = {};
+        window.GameRandom.presentationStreams.delete(this.state);
     },
 
     // ═══════════════════════════════════════════════
@@ -200,18 +203,23 @@ window.GameEngine = {
     startReelection(incumbent, opponent, difficulty, seed, vp) {
         const serving=this.state?.presidency && !this.state.presidency.over ? this.state.presidency : null;
         const servingTransition=serving?this.state.transition:null;
+        const carriedCheckpoint = this.state?.checkpoint;
+        const carriedNarrative = this.state?.narrative;
         const carriedCareer = seed && seed.career ? seed.career : (this.state && this.state.career);
         const carriedCountry = seed && seed.countrySnapshot ? seed.countrySnapshot
             : (carriedCareer && carriedCareer.countrySnapshot);
         const continuationSeed=Math.floor(this.random()*4294967295);
         this.initGame(incumbent, opponent, 'campaign', difficulty, continuationSeed);
         const gs = this.state;
+        if (carriedCheckpoint) gs.checkpoint = carriedCheckpoint;
+        if (carriedNarrative) gs.narrative = carriedNarrative;
         gs.incumbentSeed = seed;
         gs.isIncumbentRun = true;
         if (serving) {
             gs.presidency=serving; gs.transition=servingTransition;
             gs.concurrentCampaign=true; gs.countryMonthDue=false;
-            serving.pendingEvent=null;
+            if (serving.pendingEvent?.kind === 'reelection') serving.pendingEvent = null;
+            gs.accountability.countryMood = window.Simulation.incumbentMood(serving);
         }
         if (window.CareerSystem) {
             gs.career = carriedCareer || window.CareerSystem.create();
@@ -251,6 +259,7 @@ window.GameEngine = {
         for (const poll of Object.values(gs.statePolling)) {
             poll.player += shift; poll.opponent -= shift;
         }
+        window.CampaignDepth?.generatePolls(gs);
         const liabilities = gs.accountability.docket ? gs.accountability.docket.liabilities : [];
         if (liabilities.length) {
             gs.newsHistory.push(`THE INCUMBENT RECORD: ${liabilities[0].title.toUpperCase()} DEFINES THE OPENING WEEK`);
@@ -265,15 +274,11 @@ window.GameEngine = {
         for (const st of states) {
             // Base polling from partisan lean
             // partisanLean: negative = dem-leaning, positive = rep-leaning
-            let demBase, repBase;
-            if (st.partisanLean <= 0) {
-                // Dem-leaning state
-                demBase = 50 + Math.abs(st.partisanLean) * 0.3;
-                repBase = 50 - Math.abs(st.partisanLean) * 0.3;
-            } else {
-                demBase = 50 - st.partisanLean * 0.3;
-                repBase = 50 + st.partisanLean * 0.3;
-            }
+            // Center competitive states so both sides have viable default
+            // routes to 270. The authored relative leans stay intact.
+            const competitiveLean = st.partisanLean - (st.isBattleground ? 3 : 0);
+            const demBase = 50 - competitiveLean * .3;
+            const repBase = 50 + competitiveLean * .3;
 
             // Candidate home state bonus
             const playerHome = this.state.playerCandidate.homeState;
@@ -553,7 +558,8 @@ window.GameEngine = {
         // 12b. Early voting banks votes in the final stretch
         this.processEarlyVoting();
 
-        // 12c. Record battleground polling history for averages/sparklines
+        // 12c. Publish after field effects, drift, and early voting have advanced.
+        window.CampaignDepth?.generatePolls(this.state);
         this.recordPollHistory();
 
         // 12d. Update the national mood from this week's events
@@ -678,7 +684,7 @@ window.GameEngine = {
     // ═══════════════════════════════════════════════
     // CAMPAIGN EFFECTS
     // ═══════════════════════════════════════════════
-    applyCampaignVisit(stateId) {
+    _applyCampaignVisit(stateId) {
         const poll = this.state.statePolling[stateId];
         if (!poll) return {};
         const st = window.StateData.find(s => s.id === stateId);
@@ -688,7 +694,8 @@ window.GameEngine = {
         // While the candidate recovers, surrogates carry a diminished campaign
         const recoveryMult = this.state.hospitalized > 0 ? 0.5 : 1;
         const contact=(this.state.visitedStates[stateId]||0);
-        const boost = (0.15 + (charisma / 100) * .2) * recoveryMult / Math.sqrt(1+contact*.7);
+        const repeatFatigue = contact > 0 && this.state.week - poll.lastVisitWeek < 3 ? .65 : 1;
+        const boost = (0.15 + (charisma / 100) * .2) * recoveryMult * repeatFatigue / Math.sqrt(1 + contact);
         const enthusiasm_boost = (0.3 + (charisma / 100) * 0.7) * recoveryMult;
 
         poll.player += boost;
@@ -711,53 +718,20 @@ window.GameEngine = {
         return { pollingBoost: boost, state: stateId };
     },
 
-    applyAdBuy(stateId, type, amount, tone) {
-        const poll = this.state.statePolling[stateId];
-        if (!poll) return null;
-        const st = window.StateData.find(s => s.id === stateId);
-        if (!st) return null;
+    applyCampaignVisit(stateId, requestId) {
+        return window.GameCommands.execute('visit', { stateId }, requestId);
+    },
 
-        amount = Math.max(0, Math.min(Number(amount) || 0, this.state.finances.cashOnHand));
-        if (amount < 50000) return null;
+    applyAdBuy(stateId, channel, amount, tone, requestId) {
+        return window.GameCommands.execute('ad', { stateId, channel, amount, tone }, requestId);
+    },
 
-        const costMultiplier = st.adCostMultiplier || 1;
-        const effectiveSpend = amount / costMultiplier;
-        const baseImpact = Math.sqrt(effectiveSpend / 100000) * 0.8;
+    applyActivityEffects(activity, requestId) {
+        return window.GameCommands.execute('activity', { activity }, requestId);
+    },
 
-        let impact = baseImpact;
-        if (type === 'tv') {
-            impact *= 1.2; // TV more impactful overall
-        } else {
-            impact *= 0.9; // Digital cheaper but less impactful
-            // But digital is better with younger demographics
-            if (st.educationSplit && st.educationSplit.college > 35) impact *= 1.1;
-        }
-
-        if (tone === 'negative') {
-            poll.opponent -= impact * 1.3;
-            poll.player += impact * 0.3;
-            this.state.campaign.scandalVulnerability += 2; // Going negative has costs
-            this.bumpAnger(1.5); // attack ads heat the national mood
-        } else if (tone === 'contrast') {
-            poll.player += impact * 0.7;
-            poll.opponent -= impact * 0.5;
-            this.bumpAnger(0.5);
-        } else {
-            poll.player += impact;
-        }
-
-        poll.adSpend += amount;
-        this.state.finances.cashOnHand -= amount;
-        this.state.finances.totalSpent += amount;
-        this.state.campaign.cash = this.state.finances.cashOnHand;
-        // Large buys also shape the broader media environment. Diminishing
-        // returns prevent money from becoming an automatic win while still
-        // making a $2M–$5M saturation buy materially stronger than $100K.
-        const scale = Math.log10(1 + amount / 100000);
-        if (type === 'tv') this.state.campaign.mediaScore += Math.min(2.5, scale * 0.9);
-        else this.state.campaign.onlineInfluence += Math.min(3, scale * 1.1);
-        this.recordStateMovement(stateId, `${type.toUpperCase()} ${tone} buy: $${Math.round(amount / 1000)}K produced ${impact.toFixed(1)} estimated impact after market cost and saturation.`);
-        return { stateId, type, tone, amount, impact:Math.round(impact * 100) / 100 };
+    applyCoalitionBuilding(coalition, requestId) {
+        return window.GameCommands.execute('coalition', { coalition }, requestId);
     },
 
     recordStateMovement(stateId, reason) {
@@ -767,7 +741,7 @@ window.GameEngine = {
         if (store[stateId].length > 8) store[stateId] = store[stateId].slice(-8);
     },
 
-    applyActivityEffects(activity) {
+    _applyActivityEffects(activity) {
         const c = this.state.campaign;
         const effects = {};
         switch (activity) {
@@ -814,6 +788,7 @@ window.GameEngine = {
                 break;
             case 'debatePrep':
                 c.debateSkill += 3; c.discipline = (c.discipline || 50) + 2;
+                this.state.debatePreparation = Math.min(3, (this.state.debatePreparation || 0) + 1);
                 effects.debateSkill = 3;
                 break;
             case 'surrogateDeployment':
@@ -828,9 +803,9 @@ window.GameEngine = {
                 effects.opponentVulnerability = 4;
                 break;
             case 'fieldOffice':
-                c.groundGame += 5; c.baseTurnout += 2;
+                c.groundGame += 4; c.baseTurnout += 1;
                 this.state.finances.cashOnHand -= 200000;
-                effects.groundGame = 5;
+                effects.groundGame = 4;
                 break;
             case 'gotv': {
                 // Get-out-the-vote push: bank votes in the closest battlegrounds
@@ -843,7 +818,7 @@ window.GameEngine = {
                     .sort((a, b) => Math.abs(a.poll.player - a.poll.opponent) - Math.abs(b.poll.player - b.poll.opponent))
                     .slice(0, cfg.GOTV_TARGET_STATES);
 
-                const gain = .02 + (c.groundGame / 100) * .03; // marginal turnout, not a new electorate
+                const gain = .52 + Math.min(100, c.groundGame) / 100 * .23; // percentage points banked in each targeted state
                 for (const { s } of targets) {
                     if (!this.state.earlyVote[s.id]) {
                         this.state.earlyVote[s.id] = { playerBanked: 0, opponentBanked: 0, pctBanked: 0 };
@@ -853,6 +828,7 @@ window.GameEngine = {
                     if (add > 0) { ev.playerBanked += add; ev.pctBanked += add; }
                 }
                 c.baseTurnout += 2;
+                this.state.lastGOTVWeek = this.state.week;
                 this.state.finances.cashOnHand -= cfg.GOTV_COST;
                 effects.gotvStates = targets.map(x => x.s.name).join(', ');
                 break;
@@ -871,7 +847,7 @@ window.GameEngine = {
         return effects;
     },
 
-    applyCoalitionBuilding(coalition) {
+    _applyCoalitionBuilding(coalition) {
         const c = this.state.campaign;
         switch (coalition) {
             case 'labor':
@@ -985,6 +961,7 @@ window.GameEngine = {
         }
 
         this.state.eventHistory.push({ eventId, choiceIdx, week: this.state.week });
+        this.clampStats();
     },
 
     // ═══════════════════════════════════════════════
@@ -1071,13 +1048,15 @@ window.GameEngine = {
     },
 
     getAdTargetRecommendations(type = 'digital') {
-        return window.StateData.filter(s => s.isBattleground && this.state.statePolling[s.id]).map(state => {
+        const contest = this.upcomingPrimaryContest();
+        return window.StateData.filter(s => (s.isBattleground || contest?.states.includes(s.id)) && this.state.statePolling[s.id]).map(state => {
             const poll = window.CampaignDepth?.getPoll(state.id) || this.state.statePolling[state.id];
             const margin = poll.player - poll.opponent;
             const saturation = this.state.adMarkets?.[state.id]?.exposure || 0;
             const reachFit = type === 'digital' && state.educationSplit && state.educationSplit.college > 35 ? 1.12 : 1;
-            const score = state.electoralVotes*Math.exp(-Math.abs(margin)/3.5)*reachFit/Math.sqrt(Math.max(.7,state.adCostMultiplier)*(1+saturation/100000));
-            const reason = Math.abs(margin) <= 3 ? 'toss-up with decisive EVs' : margin < 0 ? 'reachable pickup opportunity' : 'narrow lead worth protecting';
+            const primaryTarget = contest?.states.includes(state.id);
+            const score = (primaryTarget ? 100 + state.electoralVotes : state.electoralVotes*Math.exp(-Math.abs(margin)/3.5))*reachFit/Math.sqrt(Math.max(.7,state.adCostMultiplier)*(1+saturation/100000));
+            const reason = primaryTarget ? `Upcoming ${contest.name} delegate contest` : Math.abs(margin) <= 3 ? 'toss-up with decisive EVs' : margin < 0 ? 'reachable pickup opportunity' : 'narrow lead worth protecting';
             return { state, poll, margin, saturation, score, reason };
         }).sort((a,b) => b.score - a.score);
     },
@@ -1104,11 +1083,11 @@ window.GameEngine = {
             {...p,...(latest[id] || window.ElectionSystem?.normalize(p) || p)}]));
     },
 
-    calculateNationalPolling(observed=false,side='player') {
+    calculateNationalPolling(observed=false,side='player',observedPolling) {
         let totalPlayerVotes = 0;
         let totalWeight = 0;
 
-        for (const [stId, poll] of Object.entries(observed?this.getObservedPolling():this.state.statePolling)) {
+        for (const [stId, poll] of Object.entries(observed ? observedPolling || this.getObservedPolling() : this.state.statePolling)) {
             const st = window.StateData.find(s => s.id === stId);
             if (!st) continue;
             const weight = window.ElectionSystem?.votingAge[stId] || st.electoralVotes;
@@ -1152,12 +1131,12 @@ window.GameEngine = {
         }
     },
 
-    calculateElectoralMap() {
+    calculateElectoralMap(observedPolling=this.getObservedPolling()) {
         let playerEV = 0;
         let opponentEV = 0;
         const stateResults = {};
 
-        for (const [stId, poll] of Object.entries(this.getObservedPolling())) {
+        for (const [stId, poll] of Object.entries(observedPolling)) {
             const st = window.StateData.find(s => s.id === stId);
             if (!st) continue;
 
@@ -1176,185 +1155,9 @@ window.GameEngine = {
     // ═══════════════════════════════════════════════
     // AI OPPONENT — adaptive strategy brain
     // ═══════════════════════════════════════════════
-    processOpponentTurn(playerActions) {
-        const opp = this.state.opponent;
-        const actions = [];
-        const mods = this.getDifficultyModifiers();
-        const aiCfg = window.GameConstants.AI;
-
-        // Arcade keeps the old forgiving randomness
-        if (this.state.difficulty === 'arcade') return this.processOpponentTurnLegacy();
-
-        // ── Assess the map and pick a posture ──
-        const map = this.calculateElectoralMap();
-        const evGap = map.opponentEV - map.playerEV; // negative = AI trailing
-        const posture = evGap < -aiCfg.OFFENSE_EV_DEFICIT ? 'offense'
-                      : evGap > aiCfg.DEFENSE_EV_LEAD ? 'defense' : 'balanced';
-
-        // ── Pick targets ──
-        const battlegrounds = window.StateData
-            .filter(s => s.isBattleground && this.state.statePolling[s.id])
-            .map(s => {
-                const poll = this.state.statePolling[s.id];
-                return { s, poll, margin: poll.player - poll.opponent }; // + = player leads
-            });
-        let pool;
-        if (posture === 'offense') {
-            // Attack the player's narrowest holds
-            pool = battlegrounds.filter(x => x.margin > 0).sort((a, b) => a.margin - b.margin);
-            if (!pool.length) pool = battlegrounds.sort((a, b) => Math.abs(a.margin) - Math.abs(b.margin));
-        } else if (posture === 'defense') {
-            // Shore up their own narrowest holds
-            pool = battlegrounds.filter(x => x.margin < 0).sort((a, b) => b.margin - a.margin);
-            if (!pool.length) pool = battlegrounds.sort((a, b) => Math.abs(a.margin) - Math.abs(b.margin));
-        } else {
-            pool = battlegrounds.sort((a, b) => Math.abs(a.margin) - Math.abs(b.margin));
-        }
-        const targetCount = aiCfg.TARGET_COUNT + (this.state.difficulty === 'iron' ? 1 : 0);
-        const targets = pool.slice(0, targetCount);
-        const tone = posture === 'offense' ? 'negative' : posture === 'defense' ? 'positive' : 'contrast';
-
-        // ── Execute: visits ──
-        const budgetMult = this.state.difficulty === 'iron' ? 1.2 : 1;
-        for (const t of targets.slice(0, 3)) {
-            const boost = (0.5 + window.GameEngine.random() * 0.8) * mods.aiStrengthMod * this.getLiveVoteShare(t.s.id);
-            t.poll.opponent += boost;
-            t.poll.player -= boost * 0.25;
-            actions.push(`Campaigned in ${t.s.name}`);
-        }
-
-        // ── Execute: ads in targets, tone by posture ──
-        if (opp.cash > 800000) {
-            const adTargets = targets.slice(0, posture === 'offense' ? 3 : 2);
-            for (const t of adTargets) {
-                const spend = 150000 * budgetMult;
-                if (opp.cash < spend) break;
-                opp.cash -= spend;
-                const impact = (0.35 + window.GameEngine.random() * 0.5) * mods.aiStrengthMod * this.getLiveVoteShare(t.s.id);
-                if (tone === 'negative') {
-                    t.poll.player -= impact * 1.2;
-                    t.poll.opponent += impact * 0.3;
-                    opp.scandalVulnerability += 0.7; // their mud has a cost too
-                } else {
-                    t.poll.opponent += impact;
-                }
-                actions.push(`${tone === 'negative' ? 'Attack ads' : 'Ads'} in ${t.s.name}`);
-            }
-            if (tone === 'negative') this.bumpAnger(1); // their attacks heat the mood
-        }
-
-        // ── Counterpunch when the player goes negative ──
-        const playerWentNegative = playerActions && playerActions.strategy === 'negative';
-        if (playerWentNegative && window.GameEngine.random() < 0.6) {
-            this.state.campaign.approval -= 0.5;
-            actions.push('Counterattacked your negative campaign');
-        }
-
-        // ── Late-race ground game: bank early votes in targets ──
-        const evCfg = window.GameConstants.EARLY_VOTE;
-        if (this.state.phase === 'general' && this.state.week >= evCfg.START_WEEK) {
-            for (const t of targets) {
-                if (!this.state.earlyVote[t.s.id]) {
-                    this.state.earlyVote[t.s.id] = { playerBanked: 0, opponentBanked: 0, pctBanked: 0 };
-                }
-                const ev = this.state.earlyVote[t.s.id];
-                const add = Math.min(0.7 * mods.aiStrengthMod, evCfg.MAX_BANKED_PCT - ev.pctBanked);
-                if (add > 0) { ev.opponentBanked += add; ev.pctBanked += add; }
-            }
-            actions.push('Ran turnout operations in battlegrounds');
-        }
-
-        // ── Debate prep the week before a debate ──
-        if (window.GameConstants.DEBATE_WEEKS.includes(this.state.week + 1)) {
-            opp.debateSkill += 2;
-            actions.push('Hunkered down for debate prep');
-        }
-
-        // ── Fundraising scaled by momentum and confidence ──
-        const aiRaise = (450000 + window.GameEngine.random() * 550000) * mods.aiStrengthMod * budgetMult *
-            (1 + Math.max(-0.3, opp.momentum / 200));
-        opp.cash += aiRaise;
-
-        // ── Mood drift ──
-        opp.momentum += (window.GameEngine.random() - 0.45) * 4 + (posture === 'offense' ? 1 : 0);
-        opp.enthusiasm += (window.GameEngine.random() - 0.5) * 2;
-        opp.approval += (window.GameEngine.random() - 0.5) * 1;
-        opp.nationalPolling = 100 - this.state.campaign.nationalPolling - 8;
-
-        // ── Publish the playbook for the intel panel ──
-        this.state.opponentPlaybook = {
-            posture,
-            tone,
-            targets: targets.map(t => t.s.id),
-            week: this.state.week,
-        };
-
-        return actions;
+    processOpponentTurn() {
+        return window.OpponentCampaign.process();
     },
-
-    // The original forgiving AI, kept for arcade difficulty
-    processOpponentTurnLegacy() {
-        const opp = this.state.opponent;
-        const actions = [];
-        const mods = this.getDifficultyModifiers();
-
-        const battlegrounds = window.StateData
-            .filter(s => s.isBattleground)
-            .sort((a, b) => {
-                const pa = this.state.statePolling[a.id];
-                const pb = this.state.statePolling[b.id];
-                const marginA = pa ? Math.abs(pa.player - pa.opponent) : 99;
-                const marginB = pb ? Math.abs(pb.player - pb.opponent) : 99;
-                return marginA - marginB;
-            });
-
-        const visitCount = window.GameEngine.random() > 0.5 ? 2 : 1;
-        for (let i = 0; i < Math.min(visitCount, battlegrounds.length); i++) {
-            const st = battlegrounds[i];
-            const poll = this.state.statePolling[st.id];
-            if (poll) {
-                const boost = 0.5 + window.GameEngine.random() * 1.0 * mods.aiStrengthMod;
-                poll.opponent += boost;
-                poll.player -= boost * 0.2;
-                actions.push(`Campaigned in ${st.name}`);
-            }
-        }
-
-        if (opp.cash > 1000000) {
-            const adTarget = battlegrounds[Math.floor(window.GameEngine.random() * Math.min(3, battlegrounds.length))];
-            if (adTarget) {
-                const poll = this.state.statePolling[adTarget.id];
-                if (poll) {
-                    poll.opponent += 0.3 + window.GameEngine.random() * 0.7 * mods.aiStrengthMod;
-                    actions.push(`Ran ads in ${adTarget.name}`);
-                }
-            }
-        }
-
-        const aiRaise = 400000 + window.GameEngine.random() * 600000 * mods.aiStrengthMod;
-        opp.cash += aiRaise;
-        opp.momentum += (window.GameEngine.random() - 0.45) * 5;
-        opp.enthusiasm += (window.GameEngine.random() - 0.5) * 2;
-        opp.approval += (window.GameEngine.random() - 0.5) * 1;
-        opp.nationalPolling = 100 - this.state.campaign.nationalPolling - 8;
-
-        this.state.opponentPlaybook = { posture: 'improvising', tone: 'positive', targets: battlegrounds.slice(0, 2).map(s => s.id), week: this.state.week };
-        return actions;
-    },
-
-    generateOpponentAttack() {
-        const vulns = this.state.playerCandidate.vulnerabilities || [];
-        if (vulns.length === 0) return null;
-        const attack = vulns[Math.floor(window.GameEngine.random() * vulns.length)];
-        return {
-            text: attack,
-            impact: -2 + Math.floor(window.GameEngine.random() * -3),
-        };
-    },
-
-    // ═══════════════════════════════════════════════
-    // ENDORSEMENTS
-    // ═══════════════════════════════════════════════
     processEndorsements() {
         const result = { event: null, headlines: [] };
         if (this.state.phase !== 'general') return result;
@@ -1490,8 +1293,9 @@ window.GameEngine = {
             const total = poll.player + poll.opponent;
             const playerShare = total > 0 ? poll.player / total : 0.5;
             // Ground game determines whose supporters actually vote early
-            ev.playerBanked += banked * Math.min(0.9, Math.max(0.1, playerShare + diff * 0.05));
-            ev.opponentBanked += banked * Math.min(0.9, Math.max(0.1, (1 - playerShare) - diff * 0.05));
+            const share = Math.min(.9, Math.max(.1, playerShare + diff * .035));
+            ev.playerBanked += banked * share;
+            ev.opponentBanked += banked * (1 - share);
             ev.pctBanked += banked;
         }
     },
@@ -1655,7 +1459,11 @@ window.GameEngine = {
                 c.id !== this.state.playerCandidate.id && c.id !== this.state.opponentCandidate.id));
         }
         // Two same-party rivals, random draw
-        const shuffled = [...pool].sort(() => window.GameEngine.random() - 0.5);
+        const shuffled = [...pool];
+        for (let i = shuffled.length - 1; i > 0; i--) {
+            const index = Math.floor(this.random() * (i + 1));
+            [shuffled[i], shuffled[index]] = [shuffled[index], shuffled[i]];
+        }
         const rivals = shuffled.slice(0, 2).map((c, i) => ({
             id: c.id,
             name: c.name,
@@ -1682,8 +1490,27 @@ window.GameEngine = {
             undecided: Math.max(5, 100 - startSupport - rivals.reduce((a, r) => a + r.support, 0)),
             decided: false,
             lostNomination: false,
+            local: {},
             contestHistory: [],
         };
+    },
+
+    upcomingPrimaryContest() {
+        const gs = this.state;
+        if (gs.phase !== 'primary' || gs.primary?.decided) return null;
+        return window.GameConstants.PRIMARY_CALENDAR.find(contest => contest.week >= gs.week) || null;
+    },
+
+    recordPrimaryContact(stateId, amount) {
+        const gs = this.state;
+        if (gs.phase !== 'primary' || !gs.primary || gs.primary.decided) return;
+        const local = gs.primary.local ||= {};
+        local[stateId] = Math.min(12, (local[stateId] || 0) + Math.max(0, amount));
+    },
+
+    primaryStateContact(stateId) {
+        const gs = this.state;
+        return Math.min(14, (gs.primary?.local?.[stateId] || 0) + (gs.campaignDepth?.offices?.[stateId]?.contact || 0) * .06);
     },
 
     // Weekly primary dynamics: support drift, rival AI, contests, dropouts
@@ -1721,6 +1548,10 @@ window.GameEngine = {
 
         // Normalize against undecided pool
         const total = p.playerSupport + p.rivals.reduce((a, r) => a + (r.droppedOut ? 0 : r.support), 0);
+        if (total > 97) {
+            p.playerSupport *= 97 / total;
+            for (const rival of alive) rival.support *= 97 / total;
+        }
         p.undecided = Math.max(3, 100 - total);
 
         // Contest night?
@@ -1793,29 +1624,33 @@ window.GameEngine = {
         const cfg = window.GameConstants.PRIMARY;
         const c = this.state.campaign;
 
-        // Shares: national support + ground game edge + home-state bumps + noise
+        // Each state allocates its share of the contest's published delegate total.
         const entrants = [
             { who: 'player', name: this.state.playerCandidate.name, base: p.playerSupport + (c.groundGame - 30) / 10, home: this.state.playerCandidate.homeState },
             ...p.rivals.filter(r => !r.droppedOut).map(r => ({ who: r.id, name: r.name, base: r.support, home: r.homeState, rival: r })),
         ];
-        for (const e of entrants) {
-            e.share = e.base + (window.GameEngine.random() - 0.5) * 6;
-            if (e.home && contest.states.some(id => {
-                const st = window.StateData.find(s => s.id === id);
-                return st && st.name === e.home;
-            })) e.share += 6;
-            e.share = Math.max(1, e.share);
-        }
-        const totalShare = entrants.reduce((a, e) => a + e.share, 0);
-        for (const e of entrants) e.pct = (e.share / totalShare) * 100;
-
-        // Proportional delegates among viable candidates
-        const viable = entrants.filter(e => e.pct >= cfg.VIABILITY_THRESHOLD);
-        const viableTotal = viable.reduce((a, e) => a + e.pct, 0) || 1;
-        for (const e of entrants) {
-            e.delegates = viable.includes(e) ? Math.round(contest.delegates * (e.pct / viableTotal)) : 0;
-            if (e.who === 'player') p.playerDelegates += e.delegates;
-            else if (e.rival) e.rival.delegates += e.delegates;
+        entrants.forEach(entrant => Object.assign(entrant, { pct: 0, delegates: 0 }));
+        const states = contest.states.map(id => window.StateData.find(state => state.id === id)).filter(Boolean);
+        const allocations = window.ElectionSystem.apportion(contest.delegates, states.map(state => state.electoralVotes));
+        const stateResults = states.map((state, index) => {
+            const weights = entrants.map(entrant => Math.max(1,
+                entrant.base + (this.random() - .5) * 6
+                + (state.name === entrant.home ? 6 : 0)
+                + (entrant.who === 'player' ? this.primaryStateContact(state.id) : 0)));
+            const total = weights.reduce((sum, weight) => sum + weight, 0);
+            const percentages = weights.map(weight => weight / total * 100);
+            const delegates = window.ElectionSystem.apportion(allocations[index],
+                percentages.map(pct => pct >= cfg.VIABILITY_THRESHOLD ? pct : 0));
+            entrants.forEach((entrant, i) => {
+                entrant.pct += percentages[i] * allocations[index] / contest.delegates;
+                entrant.delegates += delegates[i];
+            });
+            return { stateId: state.id, delegates: allocations[index],
+                results: entrants.map((entrant, i) => ({ name: entrant.name, pct: percentages[i], delegates: delegates[i] })) };
+        });
+        for (const entrant of entrants) {
+            if (entrant.who === 'player') p.playerDelegates += entrant.delegates;
+            else entrant.rival.delegates += entrant.delegates;
         }
 
         entrants.sort((a, b) => b.pct - a.pct);
@@ -1827,6 +1662,7 @@ window.GameEngine = {
             name: contest.name,
             week: this.state.week,
             delegates: contest.delegates,
+            stateResults,
             results: entrants.map(e => ({ name: e.name, pct: Math.round(e.pct * 10) / 10, delegates: e.delegates, isPlayer: e.who === 'player' })),
             winnerName: winner.name,
             playerWon: winner.who === 'player',
@@ -2260,56 +2096,7 @@ window.GameEngine = {
     // ELECTION NIGHT
     // ═══════════════════════════════════════════════
     calculateElectionResult() {
-        if (this.state.electionResult) return this.state.electionResult;
-        // Final adjustments
-        this.applyFinalTurnout();
-
-        const map = this.calculateElectoralMap();
-
-        // Popular vote from the actual final state numbers (EV-weighted)
-        let pVotes = 0, oVotes = 0, weight = 0;
-        for (const [stId, poll] of Object.entries(this.state.statePolling)) {
-            const st = window.StateData.find(s => s.id === stId);
-            if (!st) continue;
-            pVotes += poll.player * st.electoralVotes;
-            oVotes += poll.opponent * st.electoralVotes;
-            weight += st.electoralVotes;
-        }
-        // Normalize to a two-party-plus-other share (final turnout math can
-        // push the raw sums past 100)
-        const rawP = weight ? pVotes / weight : 50;
-        const rawO = weight ? oVotes / weight : 50;
-        const scale = rawP + rawO > 98 ? 98 / (rawP + rawO) : 1;
-        const pPct = rawP * scale;
-        const oPct = rawO * scale;
-
-        const results = {
-            playerEV: map.playerEV,
-            opponentEV: map.opponentEV,
-            stateResults: map.stateResults,
-            winner: map.playerEV >= 270 ? 'player' : 'opponent',
-            playerName: this.state.playerCandidate.name,
-            opponentName: this.state.opponentCandidate.name,
-            playerParty: this.state.playerParty,
-            nationalPopularVote: {
-                player: Math.round(pPct * 10) / 10,
-                opponent: Math.round(oPct * 10) / 10,
-            }
-        };
-        if (window.CareerSystem) {
-            const career = window.CareerSystem.ensure(this.state);
-            career.elections.push({
-                year:this.state.isIncumbentRun ? 2032 : 2028,
-                incumbent:!!this.state.isIncumbentRun,
-                winner:results.winner,
-                playerEV:results.playerEV,
-                opponentEV:results.opponentEV,
-                popularVote:{ ...results.nationalPopularVote },
-            });
-        }
-
-        this.state.electionResult = results;
-        return results;
+        return window.ElectionSystem.finalize(this.state);
     },
 
     buildCampaignAutopsy(results) {
@@ -2318,6 +2105,16 @@ window.GameEngine = {
         })).filter(x => x.state);
         const closestLosses = states.filter(x => x.result.winner === 'opponent').sort((a,b) => a.result.margin - b.result.margin).slice(0, 3);
         const closestWins = states.filter(x => x.result.winner === 'player').sort((a,b) => a.result.margin - b.result.margin).slice(0, 3);
+        const missedPath = [];
+        let remaining = Math.max(0, 270 - results.playerEV);
+        if (results.winner === 'opponent') {
+            const losses = states.filter(x => x.result.winner === 'opponent').sort((a,b) => a.result.margin - b.result.margin);
+            for (const { state, result } of losses) {
+                if (!remaining) break;
+                missedPath.push({ name: state.name, margin: result.margin, ev: result.ev });
+                remaining = Math.max(0, remaining - result.ev);
+            }
+        }
         const c = this.state.campaign;
         const metrics = [
             ['Ground game', c.groundGame], ['Enthusiasm', c.enthusiasm], ['Media', c.mediaScore],
@@ -2329,6 +2126,7 @@ window.GameEngine = {
         return {
             tippingPoint: window.ElectionSystem ? window.ElectionSystem.tippingPoint(results) : tipping ? { name:tipping.state.name, margin:tipping.result.margin, ev:tipping.result.ev } : null,
             closestLosses: closestLosses.map(x => ({ name:x.state.name, margin:x.result.margin, ev:x.result.ev })),
+            missedPath,
             strengths: metrics.slice(0, 2).map(x => `${x[0]} ${Math.round(x[1])}`),
             weaknesses: metrics.slice(-2).reverse().map(x => `${x[0]} ${Math.round(x[1])}`),
             totalSpent: spent,
@@ -2336,19 +2134,23 @@ window.GameEngine = {
             costPerEV: efficiency,
             verdict: results.winner === 'player'
                 ? 'Your coalition survived the states that decided the Electoral College.'
-                : closestLosses[0] ? `The race turned on ${closestLosses[0].state.name}; a ${closestLosses[0].result.margin.toFixed(1)}-point shift there was your clearest missed path.` : 'Your national coalition never found a viable Electoral College path.'
+                : missedPath.length === 1 ? `${missedPath[0].name} had enough electoral votes to change the result. Your ticket lost it by ${missedPath[0].margin.toFixed(1)} points.`
+                    : missedPath.length ? `The closest-state route to 270 needed ${missedPath.length} additional state wins.`
+                    : 'The certified result did not yield a new governing mandate.'
         };
     },
 
-    applyFinalTurnout() {
-        const c = this.state.campaign;
-        const o = this.state.opponent;
+    applyFinalTurnout(gs = this.state) {
+        const c = gs.campaign;
+        const o = gs.opponent;
+        const finalShares = {};
 
         // Ground game and turnout matter on election day
         const playerTurnoutMod = (c.groundGame + c.baseTurnout + c.enthusiasm) / 300;
         const oppTurnoutMod = (o.groundGame + o.baseTurnout + o.enthusiasm) / 300;
 
-        for (const [stId, poll] of Object.entries(this.state.statePolling)) {
+        for (const [stId, raw] of Object.entries(gs.statePolling)) {
+            const poll = { ...raw };
             // Turnout adjustment
             poll.player *= (0.95 + playerTurnoutMod * 0.1);
             poll.opponent *= (0.95 + oppTurnoutMod * 0.1);
@@ -2363,15 +2165,20 @@ window.GameEngine = {
             const playerShare = c.persuadableSupport / (c.persuadableSupport + o.persuadableSupport || 1);
             poll.player += undecidedBreak * playerShare;
             poll.opponent += undecidedBreak * (1 - playerShare);
+            poll.undecided = Math.max(0, poll.undecided - undecidedBreak);
+
+            const live = window.ElectionSystem.normalize(poll);
 
             // Blend in banked early votes: they lock in whoever led when cast
-            const ev = this.state.earlyVote[stId];
-            if (ev && ev.pctBanked > 0) {
-                const liveShare = Math.max(0, 1 - ev.pctBanked / 100);
-                poll.player = ev.playerBanked + poll.player * liveShare;
-                poll.opponent = ev.opponentBanked + poll.opponent * liveShare;
-            }
+            const ev = gs.earlyVote[stId];
+            const liveShare = Math.max(0, 1 - (ev?.pctBanked || 0) / 100);
+            finalShares[stId] = {
+                player: (ev?.playerBanked || 0) + live.player * liveShare,
+                opponent: (ev?.opponentBanked || 0) + live.opponent * liveShare,
+                undecided: live.other * liveShare
+            };
         }
+        return finalShares;
     },
 
     generateElectionNight() {
@@ -2392,10 +2199,11 @@ window.GameEngine = {
             const close = closeInfo[stId] || { label: '8:00 PM', minutes: 60 };
             // How long after polls close before the race is projected
             let delay, tooClose = false;
-            if (result.margin > 15) delay = 2 + window.GameEngine.random() * 8;
-            else if (result.margin > 8) delay = 30 + window.GameEngine.random() * 60;
-            else if (result.margin > 2) delay = 120 + window.GameEngine.random() * 120;
-            else { delay = 300 + window.GameEngine.random() * 120; tooClose = true; }
+            const broadcastDelay = window.GameEngine.random('presentation');
+            if (result.margin > 15) delay = 2 + broadcastDelay * 8;
+            else if (result.margin > 8) delay = 30 + broadcastDelay * 60;
+            else if (result.margin > 2) delay = 120 + broadcastDelay * 120;
+            else { delay = 300 + broadcastDelay * 120; tooClose = true; }
 
             return {
                 stateId: stId,
@@ -2450,14 +2258,10 @@ window.GameEngine = {
 
     getWeekLabel() {
         if (!this.state) return '';
-        const w = this.state.week;
-        // Game starts in January 2028
-        const startMonth = 0; // January
-        const startYear = 2028;
-        const totalDays = (w - 1) * 7;
-        const date = new Date(startYear, startMonth, 1 + totalDays);
-        const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-        return `Week ${w} — ${months[date.getMonth()]} ${date.getFullYear()}`;
+        const date = window.Simulation.campaignDate(this.state).toLocaleDateString('en-US', {
+            month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC'
+        });
+        return `Week ${this.state.week} · ${date}`;
     },
 
     // ═══════════════════════════════════════════════

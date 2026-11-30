@@ -2681,17 +2681,6 @@ h3 { font-size: 1.25rem; }
     .candidate-grid { grid-template-columns: 1fr; }
     .spending-grid { grid-template-columns: 1fr; }
     .state-info-grid { grid-template-columns: 1fr; }
-    .game-top-bar {
-        flex-direction: column;
-        align-items: stretch;
-        gap: 8px;
-        padding: 8px 12px;
-    }
-    .top-bar-left, .top-bar-center, .top-bar-right {
-        justify-content: space-between;
-        flex-wrap: wrap;
-        gap: 6px;
-    }
     .summary-cards { grid-template-columns: repeat(2, 1fr); }
     h1 { font-size: 1.8rem; }
     h2 { font-size: 1.3rem; }
@@ -3332,41 +3321,6 @@ h3 { font-size: 1.25rem; }
     }
     #app {
         padding-top: env(safe-area-inset-top);
-    }
-}
-
-/* ── 9. Mobile Game Top Bar ── */
-@media (max-width: 768px) {
-    .game-top-bar {
-        padding: 8px 12px;
-        gap: 8px;
-        font-size: 0.85rem;
-    }
-    .top-bar-left {
-        gap: 10px;
-        width: 100%;
-    }
-    .top-bar-center {
-        flex-wrap: wrap;
-        gap: 8px;
-        width: 100%;
-    }
-    .top-bar-right {
-        width: 100%;
-        justify-content: space-between;
-    }
-    .polling-pill {
-        font-size: 0.75rem;
-        padding: 4px 10px;
-    }
-    .week-display {
-        font-size: 0.95rem;
-    }
-    #btn-advance-week,
-    .top-bar-right .btn-primary {
-        width: 100%;
-        min-height: 48px;
-        font-size: 1rem;
     }
 }
 
@@ -4491,8 +4445,7 @@ button.platform-stop:hover { border-color: var(--accent-blue); }
 /* Mobile UI consolidation: this final layer intentionally wins over the
    older responsive rules while preserving the desktop war-room layout. */
 @media (max-width: 768px) {
-    html { overflow-x: hidden; }
-    body { overflow-x: hidden; overscroll-behavior-y: contain; }
+    body { overscroll-behavior-y: contain; }
     #app {
         min-height: 100dvh;
         padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px));
@@ -4505,49 +4458,6 @@ button.platform-stop:hover { border-color: var(--accent-blue); }
         min-height: calc(100dvh - 32px - 72px - env(safe-area-inset-bottom, 0px));
     }
     #screen-game.hidden { display: none !important; }
-    .game-top-bar {
-        position: sticky;
-        top: 32px;
-        z-index: 45;
-        display: grid;
-        grid-template-columns: 1fr auto;
-        gap: 8px 10px;
-        padding: 8px 10px;
-        background: rgba(8, 14, 25, .97);
-        border-bottom: 1px solid var(--border-color);
-        box-shadow: 0 8px 24px rgba(0,0,0,.28);
-        backdrop-filter: blur(12px);
-    }
-    .top-bar-left { min-width: 0; gap: 7px; }
-    .topbar-brand-block { min-width: 0; }
-    .topbar-week { max-width: 45vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .ticket-strip { display: none; }
-    .phase-badge { font-size: .55rem; padding: 3px 6px; }
-    .top-bar-center {
-        grid-column: 1 / -1;
-        display: flex;
-        flex-wrap: nowrap;
-        gap: 6px;
-        width: 100%;
-        overflow-x: auto;
-        scrollbar-width: none;
-        padding-bottom: 1px;
-    }
-    .top-bar-center::-webkit-scrollbar { display: none; }
-    .polling-pill { flex: 0 0 auto; min-height: 34px; padding: 5px 9px; font-size: .7rem; }
-    .polling-pill-large { flex: 1 0 auto; }
-    .top-bar-right { grid-column: 2; grid-row: 1; width: auto; gap: 6px; }
-    .cash-display, .momentum-display { display: none; }
-    #btn-advance-week {
-        width: auto;
-        min-width: 104px;
-        min-height: 42px;
-        padding: 9px 12px;
-        font-size: .72rem;
-        white-space: nowrap;
-    }
-    .save-btn { min-width: 42px; min-height: 42px; padding: 8px; }
-
     .game-center,
     .game-left-panel.mobile-visible,
     .game-right-panel.mobile-visible {
@@ -4640,10 +4550,6 @@ button.platform-stop:hover { border-color: var(--accent-blue); }
 }
 
 @media (max-width: 390px) {
-    .game-top-bar { grid-template-columns: minmax(0,1fr) auto; padding-inline: 8px; }
-    .topbar-brand { font-size: .9rem; }
-    .topbar-week { font-size: .68rem; max-width: 38vw; }
-    #btn-advance-week, .top-bar-right .btn-primary { min-width: 94px; padding-inline: 9px; }
     .action-grid { grid-template-columns: 1fr; }
     .action-btn { min-height: 70px; }
     .mobile-nav-btn .mobile-nav-label { letter-spacing: .02em; }
@@ -4682,11 +4588,6 @@ button.platform-stop:hover { border-color: var(--accent-blue); }
 .breaking-news-label { flex-shrink:0; position:relative; z-index:2; background:#aa1429; }
 @media(max-width:768px) {
     button, [role=button], select { min-height:44px; }
-    .top-bar-right { flex-wrap:wrap; gap:6px; }
-    .top-bar-right .cash-display { display:block!important; font-size:1rem; }
-    .game-top-bar { display:flex; flex-wrap:wrap; position:sticky; top:0; z-index:30; }
-    .top-bar-left { flex:1; min-width:160px; }
-    .top-bar-center { display:none; }
     .pres-stats .pres-stat { display:none; }
     .pres-stats .pres-stat:nth-child(1), .pres-stats .pres-stat:nth-child(6), .pres-stats .pres-stat:nth-child(9), .pres-stats .pres-stat:nth-child(11) { display:block; }
     .pres-stats { grid-template-columns:repeat(4,minmax(0,1fr)); }
@@ -4726,3 +4627,276 @@ button:focus-visible, a:focus-visible, [tabindex]:focus-visible { outline:3px so
 }
 @keyframes exchange-route { from {stroke-dashoffset:140} to {stroke-dashoffset:0} }
 @media (prefers-reduced-motion:reduce) { .exchange-path {animation:none;} }
+
+/* Shared campaign controls and keyboard-visible map selection. */
+.campaign-status,
+.campaign-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.mobile-quick-ads { display: none; }
+.state-browse-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 0;
+}
+.state-browse-controls label,
+.ad-field legend { color: var(--text-secondary); font-weight: 600; }
+.state-browse-controls select,
+.ad-field select,
+.ad-budget-control input[type="number"] {
+    min-width: 0;
+    color: var(--text-primary);
+    background: #101e30;
+    border: 1px solid #566477;
+    border-radius: 6px;
+    padding: 8px 10px;
+    font: inherit;
+}
+.state-browse-controls select { flex: 1 1 140px; }
+.state-path[role="button"],
+.map-side-chip[role="button"] { cursor: pointer; }
+.state-path:is(:focus-visible,[aria-pressed="true"]),
+.map-side-chip:is(:focus-visible,[aria-pressed="true"]) rect {
+    stroke: #f8cf55;
+    stroke-width: 3;
+    outline: none;
+    filter: brightness(1.15);
+}
+.state-detail-target { scroll-margin-top: 136px; }
+.state-detail-target:empty { display: none; }
+.map-list-heading { margin: 0 0 8px; }
+.map-list-card { width: 100%; text-align: left; color: inherit; cursor: pointer; }
+.map-list-card[aria-pressed="true"] { border-color: #f8cf55; }
+.map-list-card .poll-mini-bar { display: flex; }
+.map-list-card .poll-pollster-line { display: block; }
+
+/* Setup can be revisited without losing the selected ticket or keyboard focus. */
+.setup-step-count { color: var(--text-secondary); font: 600 .73rem var(--font-mono); margin-bottom: 6px; }
+.setup-progress-steps { grid-template-columns: repeat(7,minmax(0,1fr)); }
+.setup-progress-step { border: 0; background: none; font: inherit; cursor: pointer; }
+.setup-progress-step:disabled { cursor: default; opacity: 1; }
+.setup-progress-step.complete:hover { color: var(--accent-yellow); }
+.setup-stage-card .mode-card { color: var(--text-primary); font: inherit; min-height: 62px; }
+.setup-stage-card .mode-card strong { font-size: 1.15rem; }
+.setup-stage-card .difficulty-card { font: inherit; color: inherit; }
+.difficulty-card > strong, .difficulty-card > span { display: block; }
+.difficulty-card > span { color: var(--text-secondary); font-size: .84rem; margin-top: 4px; }
+.setup-presets,
+.roster-filter {
+    display: flex;
+    gap: 7px;
+    flex-wrap: wrap;
+    align-items: center;
+}
+.setup-presets { margin: 0 0 12px; }
+.roster-filter { margin: 10px 0 4px; }
+.roster-filter .roster-search { flex: 1 1 210px; min-width: 0; }
+.roster-search-status { color: var(--text-secondary); font-size: .88rem; margin-bottom: 10px; }
+.roster-search-status:empty { display: none; }
+.create-candidate-card { font: inherit; color: inherit; }
+.create-candidate-card strong, .create-candidate-card span { display: block; }
+
+/* Keep the quote, exact spend and purchase control visible while editing. */
+.modal-content:has(.ad-planner) {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    max-height: min(90dvh, 780px);
+}
+.modal-content:has(.ad-planner) .modal-header { flex: 0 0 auto; margin-bottom: 8px; padding-block: 0; }
+.modal-content:has(.ad-planner) #modal-body { display: flex; min-height: 0; }
+.ad-planner { width: 100%; min-width: 0; display: flex; flex-direction: column; }
+.ad-inputs { overflow-y: auto; overscroll-behavior: contain; padding: 2px 6px 6px 2px; }
+.ad-field { display: block; border: 0; min-width: 0; margin: 0 0 10px; }
+.ad-field select { display: block; width: 100%; margin-top: 4px; }
+.ad-field legend { margin-bottom: 4px; }
+.ad-option-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.ad-option-row .btn { flex: 1 1 auto; }
+.ad-budget-control { display: grid; grid-template-columns: minmax(0,1fr) minmax(100px,140px); align-items: center; gap: 12px; }
+.ad-budget-control label { display: flex; align-items: center; gap: 4px; }
+.ad-budget-control input[type="number"] { width: 100%; }
+.ad-budget-control .spending-slider { margin: 0; }
+.ad-commit { flex: 0 0 auto; margin-top: 6px; border-top: 1px solid var(--border-color); }
+.ad-impact-preview { margin: 8px 0; padding: 7px 9px; }
+.ad-impact-preview.ad-quote-invalid { color: #ffbaad; border-color: #99554e; }
+.ad-purchase-row { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.ad-cash { display: flex; gap: 6px; flex-wrap: wrap; color: var(--text-secondary); font-size: .86rem; }
+.ad-cash strong { color: var(--accent-green); font-family: var(--font-mono); }
+
+/* The broadcast frames the decision without pushing it off screen. */
+.walkout-2d-stage .walkout-skip { z-index: 6; min-height: 44px; }
+.walkout-2d-lights,
+.walkout-2d-podium,
+.walkout-fade { pointer-events: none; }
+.debate-question-prompt {
+    color: var(--text-primary);
+    line-height: 1.35;
+    font-size: clamp(1rem, 2.2vw, 1.3rem);
+    margin: 10px 0;
+    text-align: left;
+    scroll-margin-top: 48px;
+}
+.debate-choice-area { padding: 0 14px; }
+.debate-response-card { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; text-align: left; }
+.debate-answer-result { text-align: left; padding-bottom: 8px; }
+.debate-answer-result p { color: var(--text-secondary); margin-bottom: 10px; }
+.broadcast-transcript { padding: 0 14px 12px; }
+.broadcast-transcript summary { padding: 8px 0; cursor: pointer; font-weight: 600; color: var(--text-secondary); }
+.broadcast-transcript .debate-transcript { margin: 0; }
+.world-tools .btn[aria-pressed="true"] { border-color: #f8cf55; }
+.world-picker { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.world-picker label { color: var(--text-secondary); }
+.world-picker select { flex: 1 1 auto; min-width: 0; }
+
+/* This same layout covers narrow viewports and touch landscape. */
+.mobile-ui,
+.mobile-ui body { overflow-x: clip; }
+.mobile-ui:has(#screen-game:not(.hidden)) #breaking-news-ticker { height: 32px; }
+.mobile-ui #app:has(#screen-game:not(.hidden)) { margin-top: 32px; }
+.mobile-ui #screen-game:not(.hidden) {
+    display: grid;
+    grid-template-columns: minmax(0,1fr);
+    grid-template-rows: auto minmax(0,1fr);
+}
+.mobile-ui #screen-game .game-top-bar {
+    position: sticky;
+    top: 32px;
+    z-index: 46;
+    display: grid;
+    grid-template-columns: minmax(0,1fr) auto;
+    gap: 6px 8px;
+    padding: 7px 10px;
+    background: #0a1220;
+    box-shadow: 0 8px 24px rgba(0,0,0,.28);
+}
+.mobile-ui .top-bar-left { grid-row: 1; grid-column: 1; min-width: 0; width: auto; gap: 6px; }
+.mobile-ui .topbar-brand-block { min-width: 0; }
+.mobile-ui .topbar-brand,
+.mobile-ui .ticket-strip,
+.mobile-ui .top-bar-center,
+.mobile-ui .campaign-status .momentum-display { display: none; }
+.mobile-ui .topbar-week { max-width: none; font-size: .7rem; white-space: normal; }
+.mobile-ui .phase-badge { font-size: .53rem; padding: 3px 6px; }
+.mobile-ui .top-bar-right { display: contents; }
+.mobile-ui .campaign-status { grid-row: 1; grid-column: 2; flex-wrap: wrap; justify-content: flex-end; gap: 2px 7px; }
+.mobile-ui .cash-display { display: block; font-size: .91rem; }
+.mobile-ui .action-slots { font-size: .7rem; }
+.mobile-ui .campaign-controls { grid-row: 2; grid-column: 1 / -1; justify-content: flex-end; gap: 6px; }
+.mobile-ui .campaign-controls .btn { min-height: 44px; width: auto; padding-inline: 9px; font-size: .72rem; }
+.mobile-ui .campaign-controls .campaign-advance { min-width: 94px; }
+.mobile-ui .mobile-quick-ads { display: inline-flex; margin-right: auto; }
+.mobile-ui .campaign-save { min-width: 44px; }
+.mobile-ui #screen-game .game-left-panel:not(.mobile-visible),
+.mobile-ui #screen-game .game-right-panel:not(.mobile-visible) { display: none !important; }
+.mobile-ui #screen-game .game-left-panel.mobile-visible,
+.mobile-ui #screen-game .game-right-panel.mobile-visible,
+.mobile-ui #screen-game .game-center:not(.mobile-hidden) {
+    position: static;
+    max-height: none;
+    max-width: 100%;
+    min-width: 0;
+    padding: 10px 12px 84px;
+    overflow: clip;
+}
+.mobile-ui #screen-game .game-center.mobile-hidden { display: none !important; }
+.mobile-ui #mobile-nav:not(.hidden) {
+    display: flex;
+    min-height: 54px;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.mobile-ui .campaign-tabs [data-report="map"],
+.mobile-ui .campaign-tabs [data-report="events"] { display: none; }
+.mobile-ui .campaign-tabs { gap: 5px; margin-bottom: 6px; }
+.mobile-ui .campaign-tabs .tab-btn { min-height: 40px; }
+.mobile-ui .state-browse-controls select,
+.mobile-ui .state-browse-controls button,
+.mobile-ui .ad-field select,
+.mobile-ui .ad-option-row button,
+.mobile-ui .world-picker select,
+.mobile-ui .world-tools button,
+.mobile-ui .ad-purchase-row .btn { min-height: 44px; }
+.mobile-ui .setup-progress-steps { grid-template-columns: repeat(7,minmax(0,1fr)); gap: 1px; }
+.mobile-ui .setup-progress-step { min-width: 0; font-size: .63rem; }
+.mobile-ui .setup-progress-label { font-size: .56rem; letter-spacing: 0; }
+.mobile-ui .setup-progress-node { width: 23px; height: 23px; font-size: .66rem; }
+.mobile-ui .setup-progress-line { display: none; }
+.mobile-ui .setup-stage-card { padding: 10px; }
+.mobile-ui .candidate-hook { min-height: 0; }
+.mobile-ui .debate-stage { padding: 8px 8px 14px; }
+.mobile-ui .debate-broadcast .broadcast-header {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) auto;
+    grid-template-areas: "network live" "title title";
+    column-gap: 6px;
+    row-gap: 4px;
+    padding: 6px 8px;
+}
+.mobile-ui .debate-broadcast .network-bug {
+    grid-area: network;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.25;
+    font-size: .7rem;
+}
+.mobile-ui .debate-broadcast .broadcast-title { grid-area: title; text-align: left; }
+.mobile-ui .debate-broadcast .live-indicator { grid-area: live; }
+.mobile-ui .debate-stage-set { min-height: 0; gap: 4px; padding: 8px 6px; }
+.mobile-ui .debate-stage-set .podium-avatar { width: 44px; height: 44px; }
+.mobile-ui .debate-stage-set .podium-desk,
+.mobile-ui .debate-stage-set .moderator-desk { display: none; }
+.mobile-ui .debate-stage-set .moderator-avatar { width: 28px; height: 28px; font-size: .95rem; }
+.mobile-ui .podium-name-plate { font-size: .57rem; }
+.mobile-ui .debate-chyron { min-height: 0; margin: 4px 0; }
+.mobile-ui .debate-chyron .chyron-inner { flex-wrap: wrap; gap: 4px; padding: 5px 7px; }
+.mobile-ui .debate-chyron .chyron-topic { font-size: .68rem; }
+.mobile-ui .debate-choice-area { padding-inline: 8px; }
+.mobile-ui .debate-response-card { padding: 10px; }
+.mobile-ui .debate-responses { grid-template-columns: minmax(0,1fr); gap: 7px; }
+.mobile-ui .debate-transcript { max-height: 185px; }
+.mobile-ui .walkout-container { min-height: 225px; height: min(44dvh, 390px); }
+.mobile-ui .walkout-2d-stage { min-height: 0; }
+.mobile-ui .walkout-2d-stage .walkout-skip { top: 10px; right: 10px; bottom: auto; }
+.mobile-ui .walkout-2d-stage .walkout-bug { bottom: 8px; top: auto; }
+.mobile-ui .walkout-2d-title { top: 23%; }
+.mobile-ui .walkout-portrait { width: clamp(55px,14vw,100px); height: clamp(55px,14vw,100px); }
+.mobile-ui .world-map { min-height: 0; }
+
+@media (max-width: 420px) {
+    .ad-channel-description { display: none; }
+    .ad-option-row .btn { font-size: .73rem; padding-inline: 7px; }
+    .ad-field { margin-bottom: 7px; }
+}
+
+@media (max-height: 540px) and (max-width: 960px) and (pointer: coarse) {
+    .mobile-ui .debate-stage-set { display: none; }
+    .mobile-ui .debate-responses { grid-template-columns: repeat(2,minmax(0,1fr)); }
+    .mobile-ui .modal-content:has(.ad-planner) { max-height: 94dvh; padding-block: 8px; }
+}
+/* Governing briefings keep scheduled business and action receipts in view. */
+.pres-briefing {
+    margin: 0.75rem 0;
+    padding: 0.8rem 1rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm, 6px);
+    background: var(--bg-card);
+    font-size: 0.85rem;
+    line-height: 1.45;
+}
+.pres-briefing h3 { font-size: 1rem; margin: 0 0 0.25rem; }
+.pres-briefing p { margin: 0.25rem 0; }
+.pres-deadlines {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem 1.15rem;
+    list-style: none;
+    padding: 0;
+    margin: 0.5rem 0;
+}
+.pres-receipt { margin-top: 0.45rem; color: var(--text-secondary); }
+.pres-receipt summary { cursor: pointer; color: var(--text-primary); }
+.pres-receipt p { padding: 0.4rem 0 0.3rem; border-top: 1px solid var(--border-color); }
+.retained-cabinet-label { color: var(--text-secondary); margin-top: 0.5rem; }

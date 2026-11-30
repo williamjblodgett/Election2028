@@ -4,7 +4,7 @@ const fs=require('node:fs');
 const visible=async loc=>await loc.isVisible().catch(()=>false);
 const click=async(page,name)=>page.getByRole('button',{name,exact:typeof name==='string'}).first().click();
 async function setup(page,config) {
-  await page.goto('/');await click(page,'NEW CAMPAIGN');await click(page,'NEXT');
+  await page.goto('/');await click(page,'NEW CAMPAIGN');
   await click(page,config.party==='democrat'?/🔵 Democrat/:/🔴 Republican/);await click(page,'NEXT');
   await page.getByLabel(`Select ${config.nominee}`,{exact:true}).click();await click(page,'NEXT');
   await page.getByLabel(`Select ${config.opponent}`,{exact:true}).click();await click(page,'NEXT');
@@ -15,12 +15,15 @@ async function setup(page,config) {
 }
 async function buyAds(page,count=2,amount=500000) {
   for(let i=0;i<count;i++) {
-    await click(page,/📡 Run Ads/);await click(page,/TV · broad persuasion/);await click(page,/⚖️ Contrast/);
-    const slider=page.getByRole('slider',{name:'Ad budget'});await slider.press('Home');
-    for(let step=0;step<amount/50000-1;step++)await slider.press('ArrowRight'); // exact visible budget, using the keyboard
-    await expect(slider).toHaveValue(String(amount));
-    if(await page.getByRole('button',{name:'LAUNCH AD CAMPAIGN'}).isEnabled())await click(page,'LAUNCH AD CAMPAIGN');
-    else {await click(page,'Close dialog');break;}
+    await click(page,/📡 Run Ads/);
+    const dialog = page.getByRole('dialog', { name: 'Run Ads', exact: true });
+    await dialog.getByRole('button', { name: /TV · broad persuasion/ }).click();
+    await dialog.getByRole('button', { name: /Contrast/ }).click();
+    await dialog.getByRole('spinbutton', { name: 'Exact ad budget in dollars' }).fill(String(amount));
+    await expect(dialog.getByRole('slider', { name: 'Ad budget' })).toHaveValue(String(amount));
+    const purchase = dialog.getByRole('button', { name: 'LAUNCH AD CAMPAIGN', exact: true });
+    if (await purchase.isEnabled()) await purchase.click();
+    else { await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click(); break; }
   }
 }
 async function answerEvents(page,record) {
@@ -84,7 +87,8 @@ async function play(page,config,testInfo) {
     if(await modal(page,record))continue;
     if(await visible(page.locator('#walkout-2d-skip'))) {await page.locator('#walkout-2d-skip').click();continue;}
     if(await visible(page.locator('.debate-response-card').first())) {
-      const text=await page.locator('#debate-transcript .transcript-line.moderator .transcript-text').last().innerText();
+      const text=(await page.locator('#debate-question-prompt').innerText()).trim();
+      expect(text).not.toBe('');
       expect(record.questions).not.toContain(text);record.questions.push(text);
       const answers=page.locator('.debate-response-card');
       const topic=await page.locator('.chyron-topic').innerText();
@@ -132,7 +136,7 @@ async function play(page,config,testInfo) {
       const top=await page.locator('#game-top-bar').innerText(),week=Number(top.match(/Week (\d+)/i)?.[1]);
       const year=top.includes('2032')?2032:2028,key=`${year}:${week}`;
       await answerEvents(page,record);
-      if(!weeksDone.has(key)) {
+      if(Number.isFinite(week) && week<=40 && !weeksDone.has(key)) {
         weeksDone.add(key);console.log(`${config.party} UI ${key}`);
         if(!security&&!config.adverse) {await click(page,/🛡️ Security Detail/);security=true;}
         if(!config.adverse) {
@@ -147,7 +151,7 @@ async function play(page,config,testInfo) {
             for(const state of ['Nevada','Arizona','Pennsylvania']) {
               const office=page.locator('.hq-office').filter({hasText:state});
               if(await office.count()) for(let level=0;level<2;level++) {
-                const upgrade=office.getByRole('button');if(await upgrade.isEnabled())await upgrade.click();
+                const upgrade=office.getByRole('button',{name:/^UPGRADE/});if(await upgrade.isEnabled())await upgrade.click();
               }
             }
             await click(page,'Close dialog');

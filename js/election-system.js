@@ -8,35 +8,53 @@ window.ElectionSystem = {
         const other=Math.max(0,Number(poll.undecided)||0), sum=p+o+other || 1;
         return {player:p/sum*100,opponent:o/sum*100,other:other/sum*100};
     },
+    apportion(total, weights) {
+        const sum = weights.reduce((acc, value) => acc + value, 0);
+        if (!sum) return weights.map(() => 0);
+        const exact = weights.map(weight => total * weight / sum);
+        const allocated = exact.map(Math.floor);
+        let remaining = total - allocated.reduce((acc, value) => acc + value, 0);
+        const priority = exact.map((value, index) => ({ index, remainder: value - allocated[index] }))
+            .sort((a, b) => b.remainder - a.remainder);
+        for (const item of priority) {
+            if (remaining === 0) break;
+            allocated[item.index]++;
+            remaining--;
+        }
+        return allocated;
+    },
     contingent(gs) {
         // Delegations are simulated political institutions, not a popular-vote tiebreaker.
         const delegations=gs.houseDelegations || Object.fromEntries(window.StateData.filter(s=>s.id!=='DC').map(s=>[s.id,s.partisanLean>0?'republican':'democrat']));
         const player=Object.values(delegations).filter(p=>p===gs.playerParty).length;
         const opponent=Object.values(delegations).filter(p=>p && p!==gs.playerParty).length;
-        const senate=gs.presidency?.congress.senateSeats || gs.transition?.senateSeats || 50;
+        const senate=gs.presidency?.congress?.senateSeats ?? gs.transition?.senateSeats ?? 50;
         return {player,opponent,threshold:26,winner:player>=26?'player':opponent>=26?'opponent':'pending',vicePresident:senate>=51?'player':senate<=49?'opponent':'pending',model:'Simulated incoming House: one vote per state; Senate selects VP separately.'};
     },
     finalize(gs=window.GameEngine.state) {
         if (gs.electionResult) return gs.electionResult;
-        window.GameEngine.applyFinalTurnout();
-        let playerEV=0,opponentEV=0,playerVotes=0,opponentVotes=0,totalVotes=0;
+        const finalShares=window.GameEngine.applyFinalTurnout(gs);
+        let playerEV=0,opponentEV=0,playerVotes=0,opponentVotes=0,totalVotes=0,abstained=0;
         const stateResults={};
         for (const st of window.StateData) {
-            const poll=gs.statePolling[st.id]; if (!poll) continue;
-            const shares=this.normalize(poll);
-            const voters=Math.round(this.votingAge[st.id]*(st.turnoutPotential||65)/100);
-            const player=Math.round(voters*shares.player/100),opponent=Math.round(voters*shares.opponent/100);
-            const winner=player>=opponent?'player':'opponent';
+            const shares=finalShares[st.id]; if (!shares) continue;
+            const electorate=Math.round(this.votingAge[st.id]*(st.turnoutPotential||65)/100);
+            const [player,opponent,stayedHome]=this.apportion(electorate,[shares.player,shares.opponent,shares.undecided]);
+            const voters=player+opponent;
+            const tie=player===opponent;
+            const winner=tie?(window.GameEngine.random()<.5?'player':'opponent'):player>opponent?'player':'opponent';
             if(winner==='player') playerEV+=st.electoralVotes; else opponentEV+=st.electoralVotes;
-            playerVotes+=player;opponentVotes+=opponent;totalVotes+=voters;
-            stateResults[st.id]={winner,margin:Math.abs(shares.player-shares.opponent),ev:st.electoralVotes,player:shares.player,opponent:shares.opponent,playerVotes:player,opponentVotes:opponent,totalVotes:voters};
+            playerVotes+=player;opponentVotes+=opponent;totalVotes+=voters;abstained+=stayedHome;
+            const playerShare=voters?player/voters*100:0;
+            const opponentShare=voters?opponent/voters*100:0;
+            stateResults[st.id]={winner,margin:Math.abs(playerShare-opponentShare),ev:st.electoralVotes,player:playerShare,opponent:opponentShare,playerVotes:player,opponentVotes:opponent,totalVotes:voters,abstained:stayedHome,tiebreak:tie?'simulated state tiebreak':null};
         }
         const contingent=playerEV<270 && opponentEV<270?this.contingent(gs):null;
         const result={playerEV,opponentEV,stateResults,winner:contingent?contingent.winner:playerEV>=270?'player':'opponent',contingent,
             playerName:gs.playerCandidate.name,opponentName:gs.opponentCandidate.name,playerParty:gs.playerParty,
             nationalPopularVote:{player:Math.round(playerVotes/totalVotes*1000)/10,opponent:Math.round(opponentVotes/totalVotes*1000)/10},
-            voteTotals:{player:playerVotes,opponent:opponentVotes,total:totalVotes},
-            electorateModel:'2023 Census voting-age population × simulated state turnout; fictional election results'};
+            voteTotals:{player:playerVotes,opponent:opponentVotes,total:totalVotes,abstained},
+            electorateModel:'2023 Census voting-age population × simulated state turnout potential. Remaining undecided voters abstain.'};
         gs.electionResult=result;
         window.CareerSystem?.ensure(gs).elections.push({year:gs.isIncumbentRun?2032:2028,incumbent:!!gs.isIncumbentRun,winner:result.winner,playerEV,opponentEV,popularVote:{...result.nationalPopularVote},contingent});
         return result;
@@ -48,6 +66,16 @@ window.ElectionSystem = {
         for(const [id,r] of ordered) {total+=r.ev;if(total>=270)return{name:window.StateData.find(s=>s.id===id)?.name || id,margin:r.margin,ev:r.ev};}
         return null;
     },
+    reportedVotes(results, reportedStateIds) {
+        const tally = { player: 0, opponent: 0, total: 0 };
+        for (const id of new Set(reportedStateIds)) {
+            const state = results.stateResults[id];
+            if (!state) continue;
+            tally.player += state.playerVotes || 0;
+            tally.opponent += state.opponentVotes || 0;
+            tally.total += state.totalVotes || 0;
+        }
+        return tally;
+    },
     replay() { return window.GameEngine.generateElectionNight(); },
 };
-window.GameEngine.calculateElectionResult=()=>window.ElectionSystem.finalize();

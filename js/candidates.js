@@ -901,3 +901,34 @@ window.CandidateData.completeProfile = function(candidate) {
   }
   return c;
 };
+
+window.CandidateData.customProfile = function(candidate) {
+  if (!candidate || !/^custom_[\w-]{1,48}$/.test(candidate.id) ||
+      !['Democrat', 'Republican'].includes(candidate.party)) return null;
+  // Profile text can also travel through generated headlines and historical logs.
+  const plain = (value, limit) => typeof value === 'string'
+    ? value.replace(/[<>"&\\`\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, limit)
+    : '';
+  const name = plain(candidate.name, 30);
+  if (name.length < 2) return null;
+  const stats = {};
+  for (const key of ['charisma', 'debate', 'mediaHandling', 'scandalResistance', 'viralPotential', 'donorTrust',
+                     'baseEnthusiasm', 'eliteSupport', 'crossoverAppeal', 'ideologicalElasticity', 'fatigueFactor']) {
+    stats[key] = Number.isFinite(candidate[key]) ? Math.max(0, Math.min(100, candidate[key])) : 55;
+  }
+  const color = candidate.party === 'Democrat' ? '#2166d4' : '#d42121';
+  const safeList = list => Array.isArray(list) ? list.slice(0, 5).map(text => plain(text, 200)).filter(Boolean) : [];
+  const look = candidate.appearance || {};
+  const toColor = (value, fallback) => Number.isSafeInteger(value) && value >= 0 && value <= 0xffffff ? value : fallback;
+  return this.completeProfile({
+    ...stats,
+    id: candidate.id, name, title: plain(candidate.title, 40) || 'Candidate', party: candidate.party,
+    age: 52, homeState: window.StateData?.some(state => state.name === candidate.homeState) ? candidate.homeState : 'Pennsylvania',
+    color, portraitEmoji: plain(candidate.portraitEmoji, 20) || '🗳️', isCustom: true,
+    appearance: { skin: toColor(look.skin, 0xe6bd97), hair: toColor(look.hair, 0x1c1712),
+      style: ['short', 'side', 'slick', 'coif', 'long', 'bob', 'bald'].includes(look.style) ? look.style : 'short',
+      beard: ['short', 'full', 'goatee', 'mustache'].includes(look.beard) ? look.beard : null,
+      glasses: look.glasses === true, female: look.female === true, height: 1.02 },
+    strengths: safeList(candidate.strengths), vulnerabilities: safeList(candidate.vulnerabilities)
+  });
+};

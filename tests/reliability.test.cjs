@@ -79,7 +79,9 @@ test('incumbent campaign shares the serving president, then blocks skipped campa
     assert.equal(Simulation.advanceTo(12).event.kind,'campaign_due');
     assert.equal(p.month,41);
     GameEngine.state.countryMonthDue=true; p.calendar.completed.push('1:41');
-    Simulation.endMonth(); assert.equal(p.month,42); assert.equal(GameEngine.state.countryMonthDue,false);
+    const event = Simulation.endMonth();
+    if (event.kind === 'narrative') assert.equal(NarrativeDirector.resolve(event.entry,0).ok,true);
+    assert.equal(p.month,42); assert.equal(GameEngine.state.countryMonthDue,false);
     assert.equal(Simulation.electionDate(2032).toISOString().slice(0,10),'2032-11-02');
 });
 test('one million dollars has identical marginal impact whether split or whole',()=>{

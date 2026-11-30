@@ -142,10 +142,17 @@ window.CareerSystem = {
             const promise = career.promises.find(x => x.id === p.signature.id && x.term === p.term);
             if (promise && !p.signature.done) promise.status = 'UNFINISHED';
         }
+        for (const promise of career.promises) {
+            if (promise.term === p.term && promise.status === 'ACTIVE') {
+                promise.status = 'UNFINISHED';
+                promise.resolvedMonth = p.month;
+            }
+        }
         career.termSummaries.push({
             term:p.term, approval:p.approval, economy:this.clone(p.economy),
             debt:p.fiscal.debt, deficit:p.fiscal.deficit, population:p.population,
             stability:p.stability.tier, laws:p.enacted.length, wars:p.warLog.length,
+            ending:p.ending?.reason || 'completed', month:p.month,
         });
         career.closedTerms.push(p.term);
         return this.snapshotCountry(p);
@@ -154,10 +161,15 @@ window.CareerSystem = {
     updatePromises(p) {
         const career=this.ensure(window.GameEngine.state);
         for(const promise of career.promises.filter(x=>x.term===p.term && x.metric && x.status==='ACTIVE')) {
+            const delivery = promise.metric === 'delivery' && p.policies.find(x=>
+                x.effectsApplied && (x.term || 1) === p.term && (!promise.policyId || x.id === promise.policyId));
             const delivered=promise.metric==='balance'?(p.fiscal.balancedMonths||0)>=12
-                :promise.metric==='peace'?!window.PresidencySystem.atWar()
-                :(p.policies||[]).some(x=>x.effectsApplied && (x.term||1)===p.term);
-            if(delivered) {promise.status='DELIVERED';promise.resolvedMonth=p.month;}
+                :promise.metric==='peace'?(p.peaceMonths || 0)>=3
+                :!!delivery;
+            if(delivered) {
+                promise.status='DELIVERED';promise.resolvedMonth=p.month;
+                if (delivery) promise.result = delivery.name;
+            }
             else if(p.month>=promise.dueMonth) {promise.status='BROKEN';promise.resolvedMonth=p.month;}
         }
     },
@@ -167,8 +179,10 @@ window.CareerSystem = {
         const liabilities = [];
         const achievements = [];
         for(const promise of career.promises.filter(p=>p.metric && p.term===1 && p.status!=='DELIVERED')) {
-            liabilities.push({id:`record_${promise.id}`,issue:'Presidential Power',severity:66,title:`Pledge: ${promise.name}`,
-                question:`During the campaign you promised ${promise.name}. What happened to the deadline, the funding, and the result?`,
+            const pending = promise.status === 'ACTIVE';
+            liabilities.push({id:`record_${promise.id}`,issue:'Presidential Power',severity:pending ? 45 : 66,title:`Pledge: ${promise.name}`,
+                question:pending ? `Your pledge to ${promise.name} is still due this term. What remains to be funded and delivered?`
+                    : `During the campaign you promised ${promise.name}. What happened to the deadline, the funding, and the result?`,
                 attack:'The campaign pledge remains part of the public record.',fact:`Pledge status: ${promise.status}; deadline: term ${promise.term}, month ${promise.dueMonth}; made in campaign week ${promise.madeWeek}.`});
         }
         const debtStart = 100;
@@ -203,7 +217,7 @@ window.CareerSystem = {
                 title:`War with ${war.adversary}`,
                 question:`You ${war.initiatedByEnemy?'led the response to':'chose'} war with ${war.adversary}. State the original objective, the authorization you relied on, the casualties and cost, and whether the result justified them.`,
                 attack:`The president must account for the ${war.adversary} conflict and defend the decisions made.`,
-                fact:`${war.casualties || 0} thousand military casualties; ${war.civilianDeaths?`${war.civilianDeaths} million American civilian deaths; `:''}cost ${Number(war.cost||0).toFixed(1)} GDP points; authorization: ${war.authorization || 'not recorded'}; objective: ${war.objective || 'not recorded'}; outcome: ${war.outcome || 'unresolved'}.`,
+                 fact:`${war.casualties || 0} thousand military casualties; ${war.civilianDeaths?`${war.civilianDeaths} million American civilian deaths; `:''}cost ${Number(war.cost||0).toFixed(1)} GDP points; authorization: ${war.authorization || 'not recorded'}; objective: ${war.objective || 'not recorded'}${war.revisedObjective ? ` modified to ${war.revisedObjective}` : ''}; outcome: ${war.outcome || 'unresolved'}.`,
             });
         }
         if (seed.scandals) liabilities.push({

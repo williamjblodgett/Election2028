@@ -22,9 +22,9 @@ test.describe('release-to-release updates', () => {
         body = Buffer.from(body.toString().replace(/const CACHE_NAME = '[^']+';/, `const CACHE_NAME = 'election2028-upgrade-${release}';`));
       } else if (relative === 'index.html' && release === 'old') {
         body = Buffer.from(body.toString().replace('Up to 96 governing months', 'OLD RELEASE SHELL'));
-      } else if (relative === 'js/ui.js' && release === 'old') {
-        body = Buffer.from(body.toString().replace('Election 2028 · 2.1', 'Election 2028 · OLD RELEASE'));
-      } else if (relative === 'css/styles.css') {
+      } else if (/^js\/game\.[a-f0-9]+\.js$/.test(relative) && release === 'old') {
+        body = Buffer.from(body.toString().replace('Election 2028 · 2.2', 'Election 2028 · OLD RELEASE'));
+      } else if (/^css\/styles\.[a-f0-9]+\.css$/.test(relative)) {
         body = Buffer.concat([body, Buffer.from(`\nbody { --release-marker: ${release}; }`)]);
       }
       response.writeHead(200, {
@@ -57,14 +57,14 @@ test.describe('release-to-release updates', () => {
       await expect(page.locator('.update-ready')).toHaveCount(0);
       expect(await page.evaluate(() => getComputedStyle(document.body).getPropertyValue('--release-marker').trim())).toBe('new');
       await page.getByRole('button', { name: 'CREDITS', exact: true }).click();
-      await expect(page.getByRole('heading', { name: 'Election 2028 · 2.1', exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Election 2028 · 2.2', exact: true })).toBeVisible();
       expect(await page.evaluate(() => localStorage.getItem('upgrade-test-record'))).toBe('preserve this career');
 
       await context.setOffline(true);
       await page.reload();
       await expect(page.getByText('Up to 96 governing months', { exact: true })).toBeVisible();
       await page.getByRole('button', { name: 'CREDITS', exact: true }).click();
-      await expect(page.getByRole('heading', { name: 'Election 2028 · 2.1', exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Election 2028 · 2.2', exact: true })).toBeVisible();
     } finally {
       await context.setOffline(false);
       await page.close();

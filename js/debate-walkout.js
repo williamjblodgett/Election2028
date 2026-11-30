@@ -17,11 +17,12 @@ window.DebateWalkout = {
         if (!container) return finish();
         const pLast = playerCand.name.split(' ').pop();
         const oLast = oppCand.name.split(' ').pop();
+        const year = window.GameEngine?.state?.isIncumbentRun ? 2032 : 2028;
         container.innerHTML = `
             <div class="walkout-2d-stage">
                 <div class="walkout-2d-lights"></div>
-                <div class="walkout-bug"><span class="walkout-live"><span class="walkout-live-dot"></span>LIVE</span> DECISION 2028 · DEBATE STAGE</div>
-                <button class="walkout-skip" id="walkout-2d-skip">SKIP INTRO ⏭</button>
+                <div class="walkout-bug"><span class="walkout-live"><span class="walkout-live-dot"></span>LIVE</span> DECISION ${year} · DEBATE STAGE</div>
+                <button type="button" class="walkout-skip" id="walkout-2d-skip">SKIP INTRO ⏭</button>
                 <div class="walkout-2d-title"><span>PRESIDENTIAL DEBATE</span><strong>THE CANDIDATES TAKE THE STAGE</strong></div>
                 <div class="walkout-2d-candidate player" style="--walkout-accent:${playerCand.color || '#2166d4'}">
                     <div class="walkout-portrait">${window.Portraits.html(playerCand)}</div>
@@ -34,7 +35,9 @@ window.DebateWalkout = {
                 <div class="walkout-2d-podium left"></div><div class="walkout-2d-podium right"></div>
                 <div class="walkout-fade"></div>
             </div>`;
-        container.querySelector('#walkout-2d-skip').onclick = finish;
+        const skip = container.querySelector('#walkout-2d-skip');
+        skip.onclick = finish;
+        skip.focus({ preventScroll:true });
         const stage = container.querySelector('.walkout-2d-stage');
         requestAnimationFrame(() => stage && stage.classList.add('is-live'));
         const finishTimer = setTimeout(() => {

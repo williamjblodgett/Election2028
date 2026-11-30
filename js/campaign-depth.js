@@ -95,6 +95,28 @@ window.CampaignDepth = {
         return { ok:true, message:`${state.name} field organization upgraded to level ${current.level}.`, office:current };
     },
 
+    closeOffice(stateId) {
+        const gs = window.GameEngine.state;
+        const hq = this.ensure(gs);
+        const office = hq.offices[stateId];
+        const state = window.StateData.find(entry => entry.id === stateId);
+        if (!state || !office) return { ok: false, message: 'No open office in that state.' };
+        delete hq.offices[stateId];
+        this.recalculate(hq);
+        hq.timeline.push({ week: gs.week, text: `Closed ${state.name} field operations and reduced future payroll.` });
+        window.SaveStore?.save();
+        return { ok: true, message: `${state.name} offices closed. Weekly payroll falls by ${this.money(office.level * 45000)}.` };
+    },
+
+    budgetOutlook(gs = window.GameEngine.state) {
+        const hq = gs.campaignDepth;
+        const fixedOperating = gs.finances.burnRate + (gs.phase === 'general' ? 450000 : 150000)
+            + Math.min(350000, gs.week * 9000);
+        const expectedIncome = window.GameEngine.calculateFundraising.call({ ...window.GameEngine, state: gs });
+        const obligations = fixedOperating + (hq?.weeklyPayroll || 0) + (gs.finances.arrears || 0);
+        return { expectedIncome, obligations, expectedCash: gs.finances.cashOnHand + expectedIncome - obligations };
+    },
+
     applyCoalitionFocus(id) {
         const gs = window.GameEngine.state;
         const hq = this.ensure(gs);
@@ -133,12 +155,13 @@ window.CampaignDepth = {
         for (const [stateId, office] of Object.entries(hq.offices)) {
             const poll = gs.statePolling[stateId];
             if (!poll) continue;
-            const effect = office.level * (0.05 + field / 1800) * (payroll.unpaid ? .25 : 1);
+            const maturity = .65 + (office.contact / 100) * .35;
+            const effect = office.level * (.045 + field / 1800) * maturity * (payroll.unpaid ? .25 : 1);
             poll.player += effect; poll.trend += effect;
             office.contact = Math.min(100, office.contact + office.level * 2 + field / 50);
             gs.campaign.groundGame += office.level * 0.025;
             if (gs.week >= window.GameConstants.EARLY_VOTE.START_WEEK && gs.earlyVote[stateId]) {
-                const ev=gs.earlyVote[stateId],add=Math.max(0,Math.min(office.level*.02,window.GameConstants.EARLY_VOTE.MAX_BANKED_PCT-ev.pctBanked));
+                const ev=gs.earlyVote[stateId],add=Math.max(0,Math.min(office.level*.2,window.GameConstants.EARLY_VOTE.MAX_BANKED_PCT-ev.pctBanked));
                 ev.playerBanked+=add;ev.pctBanked+=add;
             }
         }
@@ -159,7 +182,6 @@ window.CampaignDepth = {
         }
         gs.campaign.cash = gs.finances.cashOnHand;
         summary.financialSummary.cashOnHand = gs.finances.cashOnHand;
-        this.generatePolls(gs);
     },
 
     recalculate(hq) {
@@ -177,7 +199,7 @@ window.CampaignDepth = {
             minority:(state.demographics?.black||0)+(state.demographics?.hispanic||0),labor:(state.issueSalience?.labor||60)/5};
         let sum=0,total=0;
         for(const b of blocs) {const w=weights[b.id]??b.weight;sum+=(b.support-(b.baselineSupport??b.support))*w;total+=w;}
-        return total?sum/total*.08:0;
+        return total ? Math.min(2.4, sum / total * .135) : 0;
     },
 
     generatePolls(gs) {
@@ -187,9 +209,9 @@ window.CampaignDepth = {
         for (const state of window.StateData) {
             const truth = gs.statePolling[state.id];
             if (!truth) continue;
-            const sample = Math.round(520 + window.GameEngine.random() * 880 + pollsterSkill * 3);
+            const sample = Math.round(520 + window.GameEngine.random('polling') * 880 + pollsterSkill * 3);
             const publicMoe = Math.max(2.1, 4.4 - sample / 900 + (state.swingVolatility || 30) / 100);
-            const noise = (window.GameEngine.random() - .5) * publicMoe * 2;
+            const noise = (window.GameEngine.random('polling') - .5) * publicMoe * 2;
             const normalized=window.ElectionSystem?.normalize(truth) || truth;
             const trueMargin = normalized.player - normalized.opponent;
             const shownMargin = trueMargin + noise;
@@ -198,7 +220,7 @@ window.CampaignDepth = {
             const opponent = decided - player;
             const internalMoe = pollsterSkill ? Math.max(1.3, publicMoe - pollsterSkill / 45) : null;
             latest[state.id] = { player, opponent, undecided:100-decided, margin:player-opponent, moe:publicMoe, sample, week:gs.week,
-                internal:pollsterSkill ? { margin:trueMargin + (window.GameEngine.random() - .5) * internalMoe, moe:internalMoe } : null };
+                internal:pollsterSkill ? { margin:trueMargin + (window.GameEngine.random('polling') - .5) * internalMoe, moe:internalMoe } : null };
         }
         hq.polling.latest = latest;
         hq.polling.lastWeek = gs.week;

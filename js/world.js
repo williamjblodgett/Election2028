@@ -111,6 +111,8 @@ window.WorldSystem = {
 
     act(type, nationId) {
         const p = window.GameEngine.state.presidency;
+        const blocker = this.actionBlocker(type, nationId, p);
+        if (blocker) return {ok:false, reason:blocker};
         const world = this.ensureState();
         const nation = this.getNation(nationId);
         const state = world && world.nations[nationId];
@@ -120,6 +122,7 @@ window.WorldSystem = {
             state.relation = this.clamp(state.relation + 14, -100, 100);
             state.tension = this.clamp(state.tension - 8, 0, 100);
             p.diplomaticStanding = this.clamp((p.diplomaticStanding || 55) + 3, 0, 100);
+            world.globalTension = this.clamp(world.globalTension - 2, 0, 100);
             summary = `Summit with ${nation.name} lowers tensions and opens a diplomatic channel.`;
         } else if (type === 'aid') {
             state.aid += 1; state.relation = this.clamp(state.relation + 9, -100, 100);
@@ -138,19 +141,42 @@ window.WorldSystem = {
             world.globalTension = this.clamp(world.globalTension + (state.deployed ? 6 : -4), 0, 100);
             summary = state.deployed ? `U.S. forces deploy near ${nation.name}.` : `U.S. forces stand down near ${nation.name}.`;
         } else if (type === 'ally') {
-            if (state.relation < 45) return { ok:false, reason:'Relations must reach 45 before a formal security partnership is possible.' };
             state.allied = true; state.relation = this.clamp(state.relation + 6, -100, 100);
-            p.capital = Math.max(0, p.capital - 1);
+            p.capital -= 1;
             summary = `A new security partnership is signed with ${nation.name}.`;
         } else {
             return null;
         }
         p.acted = true;
-        world.actionLog.push({ season:p.quarter, type, nationId, summary });
+        const incident = type === 'summit' && world.flashpoints.find(item=>!item.resolved && item.nations.includes(nationId));
+        if (incident && state.tension <= 55) {
+            incident.resolved = true;
+            incident.resolvedMonth = p.month;
+            incident.outcome = 'negotiated de-escalation';
+            world.globalTension = Math.max(0, world.globalTension - incident.tension / 2);
+            summary += ` The briefing “${incident.title}” is now resolved.`;
+        }
+        const record = {term:p.term, month:p.month, season:p.quarter, type, nationId, summary};
+        world.actionLog.push(record);
         p.timeline = p.timeline || [];
         p.timeline.push({ season:p.quarter, kind:'world', text:summary });
         this.recomputeDefcon(world);
+        window.CareerSystem.record('foreign_affairs', {nationId, action:type, summary});
+        window.Simulation.refreshBudget(p);
+        window.Simulation.receipt(p, 'Foreign affairs decision', summary);
         return { ok:true, type, nation, summary, state };
+    },
+    actionBlocker(type, nationId, p=window.GameEngine.state.presidency) {
+        const state = p?.world?.nations?.[nationId];
+        if (!p || !state || p.over) return 'This decision is unavailable.';
+        if (p.pendingEvent) return 'Resolve the current briefing first.';
+        if (p.acted) return 'You already used this month’s major action.';
+        if (type === 'ally') {
+            if (state.allied) return 'A security partnership is already in effect.';
+            if (state.relation < 45) return 'This pact requires a relationship score of at least 45.';
+            if (p.capital < 1) return 'This pact costs 1 political capital.';
+        }
+        return null;
     },
 
     monthlyPulse(monthName) {
@@ -164,10 +190,10 @@ window.WorldSystem = {
         });
         let headline = `${monthName}: routine diplomatic traffic; no major escalation.`;
         if (rng() < 0.18) {
-            const available = this.FLASHPOINTS.filter(f => !world.flashpoints.some(x => x.id === f.id && !x.resolved));
+            const available = this.FLASHPOINTS.filter(f => !world.flashpoints.some(x => x.id === f.id));
             const event = available.length ? available[Math.floor(rng() * available.length)] : null;
             if (event) {
-                world.flashpoints.push({ ...event, started:p.quarter, resolved:false });
+                world.flashpoints.push({ ...event, started:p.quarter, term:p.term, month:p.month, resolved:false });
                 event.nations.forEach(id => world.nations[id].tension = this.clamp(world.nations[id].tension + event.tension, 0, 100));
                 world.globalTension = this.clamp(world.globalTension + event.tension, 0, 100);
                 headline = `${monthName}: ${event.title}.`;
@@ -181,7 +207,7 @@ window.WorldSystem = {
         const p = window.GameEngine.state.presidency;
         const world = this.ensureState();
         const nation = this.getNation(nationId);
-        if (!p || p.over || !world || !nation || !nation.nuclear || world.defcon > 2 || p.acted) return null;
+        if (!p || p.over || p.pendingEvent || !world || !nation || !nation.nuclear || world.defcon > 2 || p.acted) return null;
         return this.resolveNuclear(nationId,false);
     },
 
@@ -196,14 +222,22 @@ window.WorldSystem = {
         p.stability.score = this.clamp(p.stability.score - (retaliated ? 52 : 28), 0, 100);
         p.institutions.infrastructure = this.clamp(p.institutions.infrastructure - (retaliated ? 48 : 18), 0, 100);
         p.institutions.health = this.clamp(p.institutions.health - (retaliated ? 42 : 15), 0, 100);
+        p.institutions.continuity = this.clamp(p.institutions.continuity - (retaliated ? 42 : 15), 0, 100);
         world.globalTension = 100; world.defcon = 1; world.nuclearExchanges += 1;
         world.lastExchange={nationId,retaliated,initiatedByEnemy,killed,term:p.term,month:p.month};
         const active=p.war&&!p.war.resolved&&p.war.adversaryId===nationId?p.war:null;
-        if(active) {active.resolved=true;active.outcome='nuclear';active.resultLabel='NUCLEAR EXCHANGE';active.log.push('Nuclear release ends the conventional mission.');}
+        if (active) {
+            active.resolved = true;
+            active.ended = p.month;
+            active.outcome = 'nuclear';
+            active.resultLabel = 'NUCLEAR EXCHANGE';
+            active.log.push('Nuclear release ends the conventional mission.');
+        }
         const record={id:active?.id||`nuclear_${p.term}_${p.month}_${world.nuclearExchanges}`,adversaryId:nationId,
             adversary:nation.name,term:p.term,started:active?.started||p.month,outcome:'nuclear',label:'NUCLEAR EXCHANGE',
             casualties:active?.casualties||0,civilianDeaths:killed,cost:active?.cost||0,initiatedByEnemy,
-            objective:active?.objective||'Nuclear escalation',authorization:active?.authorization||(initiatedByEnemy?'EMERGENCY RESPONSE':'PRESIDENTIAL NUCLEAR ORDER')};
+             objective:active?.objective||'Nuclear escalation',revisedObjective:active?.revisedObjective,
+             authorization:active?.authorization||(initiatedByEnemy?'EMERGENCY RESPONSE':'PRESIDENTIAL NUCLEAR ORDER')};
         p.warLog.push({...record});
         const career=window.CareerSystem.ensure(window.GameEngine.state);career.wars.push({...record});
         window.CareerSystem.record('nuclear_exchange',record);
@@ -214,7 +248,7 @@ window.WorldSystem = {
         if (window.PresidencySystem) window.PresidencySystem._updateStabilityTier(p);
         p.legacyPoints -= 80;
         p.log.push(`Nuclear exchange with ${nation.name}; ${killed} million Americans killed.`);
-        if (p.population <= 0) { p.over = true; p.legacy = window.PresidencySystem.computeLegacy(); }
+        if (p.population <= 0) window.Simulation.finishTerm('extinction');
         return { nation, retaliated, killed, population:p.population,war:active,nuclear:true,continues:!p.over };
     },
 };

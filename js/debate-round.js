@@ -44,26 +44,41 @@ window.DebateRound = {
         }
         const verdict=q.isRecordQuestion?window.CareerSystem.factCheck(q,response):null;
         if(verdict) {
+            const credibility = { SUPPORTED: 3, CONTRADICTED: -4, MISLEADING: -2 }[verdict] || 0;
+            ctx.playerScores.authenticity += credibility;
+            playerScore += credibility;
             gs.accountability.answered.push({week:gs.week,questionId:q.id,liability:q.family,claim:response.claim});
             gs.accountability.factChecks.push({week:gs.week,questionId:q.id,verdict,fact:q.factCheck});
+        }
+        const preparation = !q.isFollowUp && (gs.debatePreparation || 0) > 0 ? 3 : 0;
+        if (preparation) {
+            gs.debatePreparation--;
+            ctx.playerScores.policy += preparation;
+            playerScore += preparation;
         }
         const oc=ctx.debateOpponent||gs.opponentCandidate, DC=window.DebateContent;
         const preferred=q.responses.filter(r=>r.stance!==undefined).sort((a,b)=>Math.abs(a.stance-(oc.party==='Democrat'?-1:1))-Math.abs(b.stance-(oc.party==='Democrat'?-1:1)))[0];
         const line=q.isRecordQuestion
-            ?{text:`The public record is clear: ${q.factCheck} My question is how the president will fund the next step and accept independent oversight.`,scores:{press:7,policy:7,suburban:5,donors:4,base:5,viral:4,authenticity:6}}
+            ?{text:this.recordRebuttal(q,verdict),scores:{press:7,policy:7,suburban:5,donors:4,base:5,viral:4,authenticity:6}}
             :preferred?{text:preferred.text,scores:preferred.effects}
             :DC.getOpponentResponse(q.topic,ctx.opponentStrategy);
         const skill=ctx.primaryMode?(oc.debate||55):gs.opponent.debateSkill;
+        const delivery = ctx.primaryMode ? .73 : gs.difficulty === 'arcade' ? .78 : .98;
         for(const [key,value] of Object.entries(line.scores)) if(Object.hasOwn(ctx.opponentScores,key)) {
-            const adjusted=Math.round(value*.7*(1+(skill-50)/150)*10)/10;
+            const adjusted=Math.round(value*delivery*(1+(skill-50)/150)*10)/10;
             ctx.opponentScores[key]+=adjusted;opponentScore+=adjusted;
+        }
+        if (!ctx.primaryMode && !q.isFollowUp && (gs.aiCampaign?.debatePreparation || 0) > 0) {
+            gs.aiCampaign.debatePreparation--;
+            ctx.opponentScores.policy += 3;
+            opponentScore += 3;
         }
         const winner=playerScore>opponentScore+3?'player':opponentScore>playerScore+3?'opponent':'tie';
         ctx.questionWins[winner]++;
         const pool=DC.audienceReactions[winner==='player'?'strong':winner==='opponent'?'weak':'neutral'];
         ctx.answered=true;
-        ctx.lastAnswer={questionId:q.id,index,playerScore,opponentScore,verdict,consistency,opponentText:line.text,
-            winner,reaction:pool[Math.floor(window.GameEngine.random()*pool.length)]};
+        ctx.lastAnswer={questionId:q.id,index,playerScore,opponentScore,verdict,consistency,preparation,opponentText:line.text,
+            winner,reaction:pool[Math.floor(window.GameEngine.random('presentation')*pool.length)]};
         if(response.pledge) {
             const career=window.CareerSystem.ensure(gs), pledge=response.pledge;
             if(!career.promises.some(p=>p.id===pledge.id)) career.promises.push({...pledge,term:gs.isIncumbentRun?2:1,status:'ACTIVE',madeWeek:gs.week,source:q.id});
@@ -76,13 +91,28 @@ window.DebateRound = {
         window.CareerSystem.record('debate_answer',{questionId:q.id,responseId:response.id||index,text:response.text,verdict});
         return ctx.lastAnswer;
     },
+    recordRebuttal(question, verdict) {
+        const issue = question.family || '';
+        const response = {
+            SUPPORTED: 'We agree on the record. Voters need to know what will change this time.',
+            CONTRADICTED: 'That denial conflicts with the record. I am asking you to correct it.',
+            MISLEADING: 'A partial account leaves the public with the wrong conclusion.',
+            UNVERIFIABLE: 'That is a proposal for the future. We can still judge what actually happened.'
+        }[verdict];
+        const ask = issue.includes('war') ? 'What is the condition for ending this commitment?'
+            : /debt|deficit/.test(issue) ? 'Which recurring cost or revenue line will change?'
+            : /promise|signature/.test(issue) ? 'What measurable milestone will mark delivery?'
+            : 'Which result will voters be able to verify before the next budget?';
+        return `${response} ${question.factCheck} ${ask}`;
+    },
     followUp(q,response,ctx) {
         const gs=window.GameEngine.state,career=window.CareerSystem.ensure(gs),id=`${q.id}_followup`;
         if(q.isFollowUp || (ctx.followUps||0)>=2 || career.usedQuestionIds.includes(id)) return null;
         const fact=q.isRecordQuestion && window.CareerSystem.factCheck(q,response);
         let challenge=this.challenges[q.id];
-        const costly=!!challenge;
-        if(!costly && !['CONTRADICTED','MISLEADING','UNVERIFIABLE'].includes(fact)) return null;
+        const costly=!!challenge && response.riskLevel !== 'safe';
+        const needsEvidence=['CONTRADICTED','MISLEADING','UNVERIFIABLE'].includes(fact);
+        if(!costly && !needsEvidence) return null;
         if(fact) {
             const round=Number(q.id.match(/_(\d+)$/)?.[1]||0);
             const follow=['Which part of that baseline will you formally correct before asking voters for another mandate?', 'What funding will you stop or redirect if the proposed correction misses its first public review?', 'Will you allow independent reviewers to recommend ending the policy, even if that undermines your legacy?'][round%3];
@@ -92,7 +122,7 @@ window.DebateRound = {
                 `commission an independent ${round===0?'baseline audit':round===1?'funding review':'continuation assessment'} of this record: ${q.factCheck}`];
         }
         const metric=q.family?.includes('war')?'peace':q.family?.includes('debt')||q.topic==='Debt & Taxes'?'balance':'delivery';
-        const commitment=metric==='peace'?'end active combat by month 12 of the next term':metric==='balance'?'deliver twelve consecutive balanced months by the end of the next term':'fully implement at least one new law by month 24 of the next term';
+        const commitment=metric==='peace'?'complete three consecutive months without active combat by month 12 of the next term':metric==='balance'?'deliver twelve consecutive balanced months by the end of the next term':'fully implement at least one law passed in the next term by its month 24';
         return {id,family:q.family,topic:`Follow-up: ${q.topic}`,isFollowUp:true,
             question:challenge[0],
             responses:[
@@ -105,7 +135,9 @@ window.DebateRound = {
     complete(ctx) {
         if(ctx.completed) return ctx.completed;
         const winner=window.DebateSystem.calculateWinner(ctx.playerScores,ctx.opponentScores);
-        const result=window.GameEngine.processDebateResults(ctx.playerScores,ctx.opponentScores,winner,{primaryMode:ctx.primaryMode});
+        const scale = window.GameConstants.DEBATE_QUESTIONS_PER_ROUND / Math.max(1, ctx.questions.length);
+        const normalize = scores => Object.fromEntries(Object.entries(scores).map(([key, value]) => [key, value * scale]));
+        const result=window.GameEngine.processDebateResults(normalize(ctx.playerScores),normalize(ctx.opponentScores),winner,{primaryMode:ctx.primaryMode});
         return ctx.completed={winner,result};
     },
 };

@@ -38,26 +38,88 @@ window.NarrativeDirector = {
             ['The legitimacy review','Recovery must end in accountable civilian government, not permanent emergency rule.', ['Publish a sunset plan and independent recovery audit','recovery',8],['Retain exceptional authority until every target is met','trust',-6]],
         ]},
     ],
-    next(gs=window.GameEngine.state) {
+    next(gs=window.GameEngine.state, requestedPhase) {
         if (!gs) return null;
-        if (gs.narrative?.pending) return gs.narrative.pending;
-        const p=gs.presidency, phase=p&&!p.over && (!gs.concurrentCampaign || window.GameUI?.currentScreen==='presidency')?'presidency':gs.phase;
+        const p=gs.presidency;
+        const phase=requestedPhase ?? (p&&!p.over && (!gs.concurrentCampaign || window.GameUI?.currentScreen==='presidency')?'presidency':gs.phase);
+        if (phase === 'presidency' && (!p || p.over)) return null;
+        if (gs.narrative?.pending?.phase === phase) return gs.narrative.pending;
         const clock=phase==='presidency'?(p.term-1)*48+(p.month||1):gs.week;
         for(const arc of this.arcs) {
             if (arc.phase!==phase) continue;
             const progress=gs.narrative?.arcs?.[arc.id] || {stage:0,last:-100};
             if(progress.stage>=arc.nodes.length || clock-progress.last<arc.gap) continue;
             if(progress.stage===0 && !arc.eligible(gs,p)) continue;
-            return {arc:arc.id,stage:progress.stage,clock,phase};
+            const subject = progress.subject || this.subjectFor(arc.id, p);
+            return {arc:arc.id,stage:progress.stage,clock,phase,...(subject ? {subject} : {})};
         }
         return null;
     },
+    subjectFor(arcId, p) {
+        if (arcId === 'mission_creep' && p?.war) return {id:p.war.id, name:p.war.adversary.name};
+        if (arcId === 'delivery_failure') {
+            const policy = p?.policies.find(item=>!item.effectsApplied);
+            if (policy) return {id:policy.id, name:policy.name || 'the public program'};
+        }
+        return null;
+    },
+    view(entry, gs=window.GameEngine.state) {
+        const arc = this.arcs.find(item=>item.id===entry?.arc);
+        const node = arc?.nodes[entry.stage];
+        if (!node) return null;
+        const p = gs.presidency;
+        const progress = gs.narrative?.arcs?.[arc.id];
+        const subject = entry.subject || progress?.subject;
+        const previous = progress?.previousChoice;
+        let [title, description, ...choices] = node;
+
+        if (arc.id === 'mission_creep' && subject) {
+            if (!p.war || p.war.id !== subject.id || p.war.resolved) {
+                title = 'The post-conflict review';
+                description = `The conflict with ${subject.name} has ended. Congress is reviewing its costs and outstanding obligations.`;
+                choices = [['Publish costs and open a review of recovery obligations','trust',4],
+                    ['Negotiate a civilian recovery agreement with partners','diplomacy',5]];
+            } else {
+                description = `The conflict with ${subject.name} continues. ${description}`;
+            }
+        }
+        if (arc.id === 'delivery_failure' && subject) {
+            const policy = p.policies.find(item=>item.id===subject.id);
+            if (policy?.effectsApplied && entry.stage > 0) {
+                title = entry.stage === 3 ? 'The service outcome review' : 'An expansion request';
+                description = `${subject.name} reached its implementation target. Lawmakers now want evidence that the service is reaching households.`;
+                choices = [['Audit access and publish outcomes before expanding','trust',4],
+                    ['Expand the service with a recurring funding commitment','policy_funding',.3]];
+            } else {
+                description = `${subject.name} is the subject of this review. ${description}`;
+            }
+        }
+        if (arc.id === 'bond_market' && entry.stage === 1) {
+            description = previous === 0
+                ? 'Coalition members support lower borrowing but object to who pays under the revenue package.'
+                : 'You kept the agenda intact. Higher financing costs now threaten space for some of those commitments.';
+            if (previous === 1) choices = [['Raise new revenue to cover higher financing costs','revenue',1],
+                ['Reduce scheduled domestic spending to protect services already operating','cuts',1]];
+        }
+        if (arc.id === 'succession' && entry.stage >= 2) {
+            description = previous === 1
+                ? `Your last choice gave one faction a larger role. ${description}`
+                : `Your last choice kept the government at arm’s length from the succession campaign. ${description}`;
+        }
+        if (entry.stage > 0 && progress?.previousLabel) {
+            description = `${description} Previous decision: ${progress.previousLabel}.`;
+        }
+        return {arc, title, description, choices, subject};
+    },
     resolve(entry,choiceIndex) {
         const gs=window.GameEngine.state, p=gs.presidency;
-        const arc=this.arcs.find(a=>a.id===entry?.arc), node=arc?.nodes[entry.stage], choice=node?.[2+choiceIndex];
-        if(!choice || ![0,1].includes(choiceIndex)) return {ok:false};
-        const expected=this.next(gs);
+        if (!entry || ![0,1].includes(choiceIndex)) return {ok:false};
+        const expected=p?.pendingEvent?.kind==='narrative' ? p.pendingEvent.entry : this.next(gs, entry.phase);
         if(!expected || ['arc','stage','clock','phase'].some(k=>expected[k]!==entry[k])) return {ok:false};
+        const view = this.view(expected, gs);
+        if (!view) return {ok:false};
+        const {arc, title, choices, subject} = view;
+        const choice = choices[choiceIndex];
         if(arc.phase==='presidency' && (!p || p.over)) return {ok:false};
         gs.narrative=gs.narrative || {arcs:{},history:[]};
         const old=gs.narrative.arcs[arc.id] || {stage:0};
@@ -65,20 +127,37 @@ window.NarrativeDirector = {
         const [,effect,value]=choice;
         if(effect==='revenue') p.fiscal.revenueAdjustment=(p.fiscal.revenueAdjustment||0)+value;
         if(effect==='cuts') p.fiscal.spendingAdjustment=Math.max(-4,(p.fiscal.spendingAdjustment||0)-value);
-        if(effect==='borrowing') {p.fiscal.debt+=value;window.CareerSystem.fiscalEntry('Financing concession',value,node[0]);}
+        if(effect==='borrowing') {p.fiscal.debt+=value;window.CareerSystem.fiscalEntry('Financing concession',value,title);}
         if(effect==='trust') p.institutions.trust=Math.max(0,Math.min(100,p.institutions.trust+value));
         if(effect==='diplomacy') p.diplomaticStanding=Math.min(100,p.diplomaticStanding+value);
         if(effect==='approval') p.approval=Math.max(15,Math.min(80,p.approval+value));
         if(effect==='recovery') p.collapse.recovery=Math.min(100,p.collapse.recovery+value);
-        if(effect==='war_expand' && p.war&&!p.war.resolved) {p.war.objective+='; expanded stabilization mission';p.war.escalations++;p.fiscal.debt+=.8;window.CareerSystem.fiscalEntry('Mission expansion',.8,node[0]);}
+        if(effect==='war_expand' && p.war&&!p.war.resolved) {
+            p.war.revisedObjective = 'Stabilization mission';
+            p.war.escalations++;
+            p.fiscal.debt += .8;
+            p.war.cost = Math.round((p.war.cost + .8) * 10) / 10;
+            window.CareerSystem.fiscalEntry('Mission expansion',.8,title);
+        }
         if(effect==='peace' && p.war&&!p.war.resolved) window.WarSystem.negotiate();
-        if(effect==='delivery') {const policy=p.policies.find(x=>!x.effectsApplied);if(policy)policy.implementation=Math.max(0,Math.min(99,policy.implementation+value));}
+        if(effect==='delivery') {
+            const policy = p.policies.find(x=>!x.effectsApplied && (!subject || x.id===subject.id));
+            if (policy) policy.implementation=Math.max(0,Math.min(99,policy.implementation+value));
+        }
+        if(effect==='policy_funding') p.fiscal.policyAnnual = (p.fiscal.policyAnnual || 0) + value;
         if(effect==='base') gs.campaign.enthusiasm=Math.max(0,Math.min(100,gs.campaign.enthusiasm+value));
         if(effect==='persuasion') gs.campaign.persuadableSupport=Math.max(0,Math.min(100,gs.campaign.persuadableSupport+value));
         if(effect==='cash') window.CampaignFinance.post(value,'narrative',{}, {mandatory:true});
-        gs.narrative.arcs[arc.id]={stage:entry.stage+1,last:entry.clock};gs.narrative.pending=null;
-        gs.narrative.history.push({...entry,choice:choice[0]});
-        window.CareerSystem.record('narrative_decision',{...entry,title:node[0],choice:choice[0]});
+        gs.narrative.arcs[arc.id]={stage:entry.stage+1,last:entry.clock,subject,
+            previousChoice:choiceIndex,previousLabel:choice[0]};
+        gs.narrative.pending=null;
+        const recorded = {...expected,title,choice:choice[0],effect,value};
+        gs.narrative.history.push(recorded);
+        window.CareerSystem.record('narrative_decision',recorded);
+        if (arc.phase === 'presidency') {
+            window.Simulation.refreshBudget(p);
+            window.Simulation.receipt(p,title,choice[0]);
+        }
         if(p?.pendingEvent?.kind==='narrative') {p.pendingEvent=null;window.Simulation.completeMonth();}
         window.SaveStore?.save();return{ok:true};
     },

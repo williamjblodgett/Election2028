@@ -249,6 +249,9 @@ test('monthly UI launches concurrent reelection and gates an unplayed governing 
   await page.getByRole('button',{name:'ADVANCE →',exact:true}).click();
   await expect(page.locator('#screen-presidency')).toBeVisible();
   await page.getByRole('button',{name:'MAINTAIN COURSE →'}).click();
+  const narrative = page.getByRole('dialog').filter({hasText:'The cost of borrowing'});
+  await expect(narrative).toBeVisible();
+  await narrative.getByRole('button',{name:'Publish a funded revenue package'}).click();
   await expect(page.locator('.pres-kicker')).toContainText('MONTH 42 OF 48');
   await page.getByRole('button',{name:'RETURN TO CAMPAIGN'}).click();
   await expect(page.locator('#screen-game')).toBeVisible();

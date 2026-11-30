@@ -31,19 +31,26 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium webkit
       - run: npm test
       - run: npm run test:balance
+      - name: Verify an independent mirrored balance sample
+        env:
+          ELECTION_BALANCE_FIRST_SEED: '913157'
+          ELECTION_BALANCE_OUTPUT: test-results/balance-holdout.json
+        run: npm run test:balance
       - run: npm run test:e2e -- --output test-results/smoke
-      - run: npm run test:careers -- --output test-results/careers
+      - name: Check WebKit continuity and phone play
+        env:
+          ELECTION_BROWSER: webkit
+        run: npx playwright test --grep-invert '@career|published offline artifact|release-to-release updates' --output test-results/webkit
+      - run: npm run test:careers -- --fully-parallel --workers=2 --output test-results/careers
       - name: Preserve verification evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: game-verification
-          path: |
-            test-results
-            reviews/balance-latest.json
+          path: test-results
           retention-days: 14
 
       - name: Configure Pages
@@ -67,3 +74,8 @@ jobs:
             sleep 10
           done
           exit 1
+
+      - name: Open the shipped game in a fresh browser
+        env:
+          LIVE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: node scripts/check-live.cjs

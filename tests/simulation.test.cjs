@@ -246,6 +246,7 @@ test('campaign economy applies reserve drag, growing overhead, and donor fatigue
 
 test('strategic ad recommendations reward close, efficient electoral targets', () => {
   GameEngine.initGame(CandidateData.democrats[0], CandidateData.republicans[0], 'campaign', 'realistic');
+  GameEngine.state.phase = 'general';
   const published=GameEngine.state.campaignDepth.polling.latest;
   for (const poll of Object.values(published)) { poll.player = 35; poll.opponent = 60; poll.margin=-25; }
   Object.assign(published.PA,{player:48,opponent:48.5,margin:-.5});

@@ -381,7 +381,7 @@ window.VPData = {
         return score;
     },
 
-    chooseRunningMate(candidate) {
+    chooseRunningMate(candidate, roll) {
         const options = this.getOptionsForCandidate(candidate);
         const combined = [...options.curated, ...options.wildcard];
         const ranked = combined
@@ -389,7 +389,8 @@ window.VPData = {
             .sort((left, right) => right.score - left.score);
         if (!ranked.length) return null;
         const topChoices = ranked.slice(0, Math.min(3, ranked.length));
-        return this.cloneOption(topChoices[Math.floor(window.GameEngine.random() * topChoices.length)].option);
+        const index = Math.floor((roll ?? window.GameEngine.random()) * topChoices.length);
+        return this.cloneOption(topChoices[index].option);
     },
 
     optionTouchesState(option, stateId) {

@@ -64,6 +64,7 @@
                 <div class="menu-buttons">
                     <button class="btn btn-primary btn-lg" onclick="GameUI.startNewGame()">NEW CAMPAIGN</button>
                     <button class="btn btn-lg hidden" id="continue-btn" onclick="GameUI.loadGame()">CONTINUE</button>
+                    <p class="text-muted hidden" id="save-status" role="status"></p>
                     <button class="btn" onclick="GameUI.quickMatch()">RANDOM MATCHUP</button>
                     <button class="btn hidden" id="rematch-btn" onclick="GameUI.quickMatch(true)">REMATCH LAST TICKET</button>
                     <button class="btn btn-lg" onclick="GameUI.showHowToPlay()">HOW TO PLAY</button>
@@ -191,7 +192,7 @@
 </nav>
 
 <!-- ═══ TOAST CONTAINER ═══ -->
-<div class="toast-container" id="toast-container"></div>
+<div class="toast-container" id="toast-container" aria-live="polite" aria-relevant="additions"></div>
 
 <!-- ═══ SCRIPTS ═══ -->
 <script src="js/constants.js"></script>

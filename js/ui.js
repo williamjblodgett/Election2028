@@ -19,7 +19,6 @@ window.GameUI = {
     totalPerkPoints: 8,
     weeklyEvents: [],
     selectedStates: [],
-    currentStrategy: 'positive',
     activeTab: 'map',
     mobileActiveTab: 'map',
     isMobile: false,
@@ -39,8 +38,6 @@ window.GameUI = {
 
         this.checkMobile();
         this.loadCustomCandidates();
-        this.checkSavedGame();
-        this.renderTitleScreen();
         this.showScreen('title');
         this.initTicker();
 
@@ -59,6 +56,11 @@ window.GameUI = {
         // Add listeners with proper handler references
         window.addEventListener('resize', this._eventListeners.handleResize);
         window.addEventListener('orientationchange', this._eventListeners.handleOrientation);
+        this._eventListeners.handleStorage = event => {
+            if (event.key !== null && event.key !== window.SaveStore.key) return;
+            if (this.currentScreen === 'title') this.checkSavedGame();
+        };
+        window.addEventListener('storage', this._eventListeners.handleStorage);
     },
 
     // Clean event listeners on app teardown
@@ -69,10 +71,11 @@ window.GameUI = {
         if (this._eventListeners.handleOrientation) {
             window.removeEventListener('orientationchange', this._eventListeners.handleOrientation);
         }
+        if (this._eventListeners.handleStorage) window.removeEventListener('storage', this._eventListeners.handleStorage);
     },
 
     checkMobile() {
-        this.isMobile = window.innerWidth <= 768;
+        this.isMobile = window.matchMedia('(max-width: 768px), (max-width: 960px) and (max-height: 540px) and (pointer: coarse)').matches;
         document.documentElement.classList.toggle('mobile-ui', this.isMobile);
         const nav = document.getElementById('mobile-nav');
         if (nav) {
@@ -95,16 +98,19 @@ window.GameUI = {
     checkSavedGame() {
         const btn = document.getElementById('continue-btn');
         if (!btn) return;
-        const save = localStorage.getItem('election2028_save');
-        if (save) {
-            try {
-                const data = JSON.parse(save);
-                btn.classList.remove('hidden');
-                btn.textContent = data.presidency && data.flow?.screen!=='game'?`CONTINUE (Term ${data.presidency.term||1}, Month ${data.presidency.month||1})`:`CONTINUE (Week ${data.week})`;
-            } catch(e) {
-                btn.classList.add('hidden');
-            }
+        const status = window.SaveStore.inspect();
+        btn.classList.toggle('hidden', !status.ok);
+        const notice = document.getElementById('save-status');
+        if (notice) {
+            const showNotice = !status.ok && (status.unavailable || status.raw);
+            notice.classList.toggle('hidden', !showNotice);
+            notice.textContent = showNotice ? status.reason : '';
         }
+        if (!status.ok) return;
+        const saved = status.value;
+        const period = saved.presidency && saved.flow?.screen !== 'game'
+            ? `Term ${saved.presidency.term || 1}, Month ${saved.presidency.month || 1}` : `Week ${saved.week}`;
+        btn.textContent = `${status.recovered ? 'RECOVER BACKUP' : 'CONTINUE'} (${period})`;
     },
 
     saveGame() {
@@ -124,6 +130,7 @@ window.GameUI = {
             this.weeklyEvents=gs.flow?.weeklyEvents || [];
             this.pendingEventChoices=gs.flow?.pendingEventChoices || {};
             this._lastResults=gs.electionResult;
+            if (loaded.recovered) this.showToast('Recovered the previous career checkpoint.', 'success');
             if(gs.flow?.pendingWeek) {this.resumeProcessedWeek(gs.flow.pendingWeek);return;}
             if (gs.flow?.screen==='cabinet' || (gs.transition&&!gs.transition.complete)) {
                 this.showScreen('election-night'); this.renderTransition(); return;
@@ -135,10 +142,12 @@ window.GameUI = {
                 else if (this.debateCtx.answered) this.renderAnsweredDebateQuestion(); else this.renderDebateExchange();
                 return;
             }
-            if (gs.presidency && (!gs.isIncumbentRun || gs.presidency.over || gs.flow?.screen==='presidency')) {
+            if (gs.presidency && (!gs.isIncumbentRun || gs.presidency.over || ['presidency', 'situation'].includes(gs.flow?.screen))) {
                 this.showScreen('presidency');
                 this.renderPresidency();
-                this.showToast(`Presidency resumed — ${window.PresidencySystem.quarterLabel(gs.presidency.quarter)}`, 'success');
+                if (!gs.presidency.over && !gs.presidency.signature) this.showSignaturePicker();
+                else if (!gs.presidency.over && gs.flow?.screen === 'situation') this.openSituationRoom();
+                this.showToast(`Presidency resumed · ${window.Simulation.label(gs.presidency)}`, 'success');
                 return;
             }
             if (gs.electionResult) { this.startElectionNight(); return; }
@@ -172,11 +181,17 @@ window.GameUI = {
     // SCREEN MANAGEMENT
     // ═══════════════════════════════════════════════
     showScreen(screenId) {
+        const changed = screenId !== this.currentScreen;
         document.querySelectorAll('.screen').forEach(s => s.classList.add('hidden'));
         const target = document.getElementById(`screen-${screenId}`);
         if (target) {
             target.classList.remove('hidden');
             this.currentScreen = screenId;
+            if (changed) window.scrollTo({ top:0, behavior:'instant' });
+            if (screenId === 'title') {
+                this.checkSavedGame();
+                this.renderTitleScreen();
+            }
         }
         document.getElementById('breaking-news-ticker')?.classList.toggle('hidden',['title','select','presidency','situation'].includes(screenId));
         // Show/hide mobile nav
@@ -194,6 +209,7 @@ window.GameUI = {
     // MOBILE NAVIGATION
     // ═══════════════════════════════════════════════
     switchMobileTab(tab, preserveContent = false) {
+        if (!preserveContent && this.mobileActiveTab !== tab) window.scrollTo({ top:0, behavior:'instant' });
         this.mobileActiveTab = tab;
         this.updateMobileNav();
 
@@ -209,7 +225,7 @@ window.GameUI = {
         switch (tab) {
             case 'map':
                 if (center) center.classList.remove('mobile-hidden');
-                this.activeTab = 'map';
+                if (!preserveContent) this.activeTab = 'map';
                 if (!preserveContent) this.renderTabContent();
                 break;
             case 'actions':
@@ -220,7 +236,7 @@ window.GameUI = {
                 break;
             case 'events':
                 if (center) center.classList.remove('mobile-hidden');
-                this.activeTab = 'events';
+                if (!preserveContent) this.activeTab = 'events';
                 if (!preserveContent) this.renderTabContent();
                 break;
         }
@@ -228,7 +244,12 @@ window.GameUI = {
 
     updateMobileNav() {
         document.querySelectorAll('.mobile-nav-btn').forEach(btn => {
-            btn.classList.toggle('active', btn.dataset.tab === this.mobileActiveTab);
+            const active = btn.dataset.tab === this.mobileActiveTab;
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-pressed', String(active));
+            btn.setAttribute('aria-controls', {
+                map:'game-center', events:'game-center', actions:'game-left-panel', intel:'game-right-panel'
+            }[btn.dataset.tab]);
         });
         // Show event count badge
         const evtBtn = document.querySelector('.mobile-nav-btn[data-tab="events"]');
@@ -243,11 +264,45 @@ window.GameUI = {
     // TITLE SCREEN
     // ═══════════════════════════════════════════════
     renderTitleScreen() {
-        document.getElementById('rematch-btn')?.classList.toggle('hidden',!localStorage.getItem('election2028_matchup'));
+        document.getElementById('rematch-btn')?.classList.toggle('hidden', !this.readStoredMatchup());
+    },
+
+    readStoredMatchup() {
+        let raw;
+        try { raw = JSON.parse(localStorage.getItem('election2028_matchup')); } catch { return null; }
+        if (!raw || !['democrat', 'republican'].includes(raw.playerParty)) return null;
+        const idOf = value => typeof value === 'string' ? value : value?.id;
+        const data = window.CandidateData;
+        const legends = window.LegendData;
+        const pick = (key, party, id) => [...data[key], ...legends[key], ...(data.custom || [])]
+            .find(candidate => candidate.party === party && candidate.id === idOf(id));
+        const selectedDemocrat = pick('democrats', 'Democrat', raw.selectedDemocrat);
+        const selectedRepublican = pick('republicans', 'Republican', raw.selectedRepublican);
+        if (!selectedDemocrat || !selectedRepublican || window.People.key(selectedDemocrat) === window.People.key(selectedRepublican)) return null;
+        const player = raw.playerParty === 'democrat' ? selectedDemocrat : selectedRepublican;
+        const vp = window.VPData.getOptionsForCandidate(player);
+        const selectedVP = [...vp.curated, ...vp.wildcard].find(person => person.id === idOf(raw.selectedVP)) || null;
+        const campaignPerks = {};
+        let remaining = this.totalPerkPoints;
+        for (const key of ['warChest', 'groundSwell', 'mediaDarling', 'partyMachine', 'digitalArmy', 'teflonCandidate']) {
+            const requested = raw.campaignPerks?.[key];
+            campaignPerks[key] = Number.isInteger(requested) ? Math.max(0, Math.min(3, remaining, requested)) : 0;
+            remaining -= campaignPerks[key];
+        }
+        const platform = window.GameEngine.seedPlatform(player);
+        for (const { key } of window.GameConstants.ISSUES) {
+            const stance = raw.setupPlatform?.[key];
+            if (Number.isInteger(stance) && stance >= -2 && stance <= 2) platform[key] = stance;
+        }
+        return {
+            selectedDemocrat, selectedRepublican, selectedVP, playerParty: raw.playerParty, campaignPerks,
+            setupPlatform: platform,
+            selectedDifficulty: ['arcade', 'realistic', 'chaos', 'iron'].includes(raw.selectedDifficulty) ? raw.selectedDifficulty : 'realistic'
+        };
     },
 
     quickMatch(rematch=false) {
-        let saved=null;try{saved=rematch?JSON.parse(localStorage.getItem('election2028_matchup')):null;}catch(_){}
+        const saved = rematch ? this.readStoredMatchup() : null;
         this.startNewGame();
         if(saved) Object.assign(this,saved);
         else {
@@ -256,14 +311,17 @@ window.GameUI = {
             this.selectedRepublican=window.CandidateData.republicans[Math.floor(Math.random()*window.CandidateData.republicans.length)];
             this.selectedDifficulty='arcade';
             this.campaignPerks={warChest:2,groundSwell:2,mediaDarling:1,partyMachine:2,digitalArmy:1,teflonCandidate:0};
-            this.selectedVP=window.VPData.chooseRunningMate(this.getPlayerCandidateSelection());
+            this.selectedVP=window.VPData.chooseRunningMate(this.getPlayerCandidateSelection(), Math.random());
         }
         this.setupStep=8;this.renderSetupStep();
         this.showToast('Matchup ready. Review the platform or go back to change the ticket.','info');
     },
 
     startNewGame() {
-        this.setupStep = 1;
+        this.setupStep = 2;
+        this.rosterTab = 'modern';
+        this.rosterQuery = '';
+        this.comparisonIds = [];
         this.selectedDemocrat = null;
         this.selectedRepublican = null;
         this.selectedVP = null;
@@ -287,10 +345,11 @@ window.GameUI = {
         const progress = document.getElementById('setup-progress');
         const backBtn = document.getElementById('setup-back-btn');
         const nextBtn = document.getElementById('setup-next-btn');
-        const totalSteps = this.getSetupFlowSteps().length;
+        const focusKey = content.contains(document.activeElement) ? document.activeElement.dataset.setupFocus : null;
         let stageContent = '';
 
-        backBtn.style.visibility = this.setupStep > 1 ? 'visible' : 'hidden';
+        backBtn.style.visibility = 'visible';
+        backBtn.textContent = this.setupStep === 2 ? 'MAIN MENU' : 'BACK';
         nextBtn.textContent = 'NEXT';
 
         if (progress) {
@@ -298,40 +357,23 @@ window.GameUI = {
         }
 
         switch (this.setupStep) {
-            case 1: // Game Mode
-                title.textContent = 'Choose Your Mode';
-                subtitle.textContent = 'Define the shape of the race before the first ad goes up.';
-                stageContent = `
-                    <div class="mode-cards">
-                        <div role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" class="mode-card ${this.selectedMode === 'campaign' ? 'selected' : ''}" onclick="GameUI.selectMode('campaign')">
-                            <div class="mode-icon">🎯</div>
-                            <h4>Campaign Mode</h4>
-                            <p>Play as one candidate against an AI opponent. Full strategic control.</p>
-                        </div>
-                    </div><p class="text-muted" style="text-align:center;margin-top:16px;">Modern, historical, and custom matchups all use player-versus-AI campaign play. Spectator autoplay and local multiplayer are not included in this release.</p>`;
-                break;
-
             case 2: // Party Selection
                 title.textContent = 'Choose Your Party';
                 subtitle.textContent = 'Lock in the coalition you want to build.';
                 stageContent = `
                     <div class="mode-cards" style="max-width:500px;margin:0 auto;">
-                        <div role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" class="mode-card ${this.playerParty === 'democrat' ? 'selected' : ''}" onclick="GameUI.selectParty('democrat')" style="border-color:${this.playerParty === 'democrat' ? 'var(--dem-blue)' : 'var(--border-color)'}">
-                            <div class="mode-icon">🔵</div>
-                            <h4 class="text-dem">Democrat</h4>
-                            <p>Build a coalition of the diverse, the young, and the suburban to take back the White House.</p>
-                        </div>
-                        <div role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" class="mode-card ${this.playerParty === 'republican' ? 'selected' : ''}" onclick="GameUI.selectParty('republican')" style="border-color:${this.playerParty === 'republican' ? 'var(--rep-red)' : 'var(--border-color)'}">
-                            <div class="mode-icon">🔴</div>
-                            <h4 class="text-rep">Republican</h4>
-                            <p>Rally the base, win the heartland, and fight through the media to claim victory.</p>
-                        </div>
+                        <button type="button" data-setup-focus="party-democrat" aria-pressed="${this.playerParty === 'democrat'}" class="mode-card ${this.playerParty === 'democrat' ? 'selected' : ''}" onclick="GameUI.selectParty('democrat')">
+                            <strong class="text-dem">🔵 Democrat</strong>
+                        </button>
+                        <button type="button" data-setup-focus="party-republican" aria-pressed="${this.playerParty === 'republican'}" class="mode-card ${this.playerParty === 'republican' ? 'selected' : ''}" onclick="GameUI.selectParty('republican')">
+                            <strong class="text-rep">🔴 Republican</strong>
+                        </button>
                     </div>`;
                 break;
 
             case 3: { // Candidate Selection
                 title.textContent = `Choose Your ${this.playerParty === 'democrat' ? 'Democratic' : 'Republican'} Candidate`;
-                subtitle.textContent = 'Compare strengths, liabilities, and coalition fit.';
+                subtitle.textContent = 'Search the roster or compare two candidates.';
                 const selected = this.playerParty === 'democrat' ? this.selectedDemocrat : this.selectedRepublican;
                 stageContent = this.renderRosterStage(this.playerParty, selected, false);
                 break;
@@ -339,10 +381,10 @@ window.GameUI = {
 
             case 4: { // Opponent Selection
                 title.textContent = `Choose Your ${this.playerParty === 'democrat' ? 'Republican' : 'Democratic'} Opponent`;
-                subtitle.textContent = 'Set the matchup and shape the general-election battlefield.';
+                subtitle.textContent = 'Choose your general-election opponent.';
                 const oppParty = this.playerParty === 'democrat' ? 'republican' : 'democrat';
                 const oppSelected = this.playerParty === 'democrat' ? this.selectedRepublican : this.selectedDemocrat;
-                stageContent = this.renderRosterStage(oppParty, oppSelected, true);
+                stageContent = `<div class="setup-presets"><button type="button" class="btn btn-sm" data-setup-focus="auto-opponent" onclick="GameUI.pickSetupOpponent()">Recommend opponent</button></div>${this.renderRosterStage(oppParty, oppSelected, true)}`;
                 break;
             }
 
@@ -359,8 +401,9 @@ window.GameUI = {
                                 <h3>Curated Shortlist</h3>
                                 <p class="text-muted">${vpOptions.curated.length} vetted choices built for ${nominee.name.split(' ')[0]}'s campaign.</p>
                             </div>
-                            <div class="ticket-builder-note">Your VP changes polling, fundraising pressure, and event risk from day one.</div>
+                            <button type="button" class="btn btn-sm" data-setup-focus="auto-vp" onclick="GameUI.pickSetupRunningMate()">Recommend running mate</button>
                         </div>
+                        <label class="roster-filter">Find a running mate <input class="roster-search" type="search" placeholder="Name, state, or trait" oninput="GameUI.filterRoster(this.value)"></label>
                         <div class="candidate-grid vp-grid">
                             ${vpOptions.curated.map((option) => this.renderVPCard(option, this.selectedVP)).join('')}
                         </div>
@@ -381,22 +424,15 @@ window.GameUI = {
                 subtitle.textContent = 'Decide how punishing the campaign environment will be.';
                 stageContent = `
                     <div class="difficulty-options">
-                        <div role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" class="difficulty-card ${this.selectedDifficulty === 'arcade' ? 'selected' : ''}" onclick="GameUI.selectDifficulty('arcade')">
-                            <h4>🎮 Arcade</h4>
-                            <p>More money, fewer scandals, forgiving AI. Learn the ropes.</p>
-                        </div>
-                        <div role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" class="difficulty-card ${this.selectedDifficulty === 'realistic' ? 'selected' : ''}" onclick="GameUI.selectDifficulty('realistic')">
-                            <h4>📰 Realistic</h4>
-                            <p>Competitive simulated dynamics and a resource-constrained opponent.</p>
-                        </div>
-                        <div role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" class="difficulty-card ${this.selectedDifficulty === 'chaos' ? 'selected' : ''}" onclick="GameUI.selectDifficulty('chaos')">
-                            <h4>🌪️ Chaos</h4>
-                            <p>Double events, higher scandal impact, maximum volatility. Buckle up.</p>
-                        </div>
-                        <div role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" class="difficulty-card ${this.selectedDifficulty === 'iron' ? 'selected' : ''}" onclick="GameUI.selectDifficulty('iron')">
-                            <h4>⛓️ Iron Campaign</h4>
-                            <p>Automatic continuity checkpoint only. No manual rollback. Brutal media.</p>
-                        </div>
+                        ${[
+                            ['arcade','🎮 Arcade','More campaign cash and a forgiving opponent.'],
+                            ['realistic','📰 Realistic','Competitive opponents and tighter campaign budgets.'],
+                            ['chaos','🌪️ Chaos','More events, stronger scandals, and a volatile race.'],
+                            ['iron','⛓️ Iron Campaign','One automatic checkpoint and a more punishing campaign.'],
+                        ].map(([id,label,description]) => `
+                            <button type="button" data-setup-focus="difficulty-${id}" aria-pressed="${this.selectedDifficulty === id}" class="difficulty-card ${this.selectedDifficulty === id ? 'selected' : ''}" onclick="GameUI.selectDifficulty('${id}')">
+                                <strong>${label}</strong><span>${description}</span>
+                            </button>`).join('')}
                     </div><label class="seed-control">Optional scenario seed <input type="number" min="1" max="4294967295" id="scenario-seed" value="${Number(this.scenarioSeed)||''}" oninput="GameUI.scenarioSeed=this.value" placeholder="Random world"></label>`;
                 break;
 
@@ -420,13 +456,18 @@ window.GameUI = {
                 stageContent = `
                     <div class="perk-allocation">
                         <div class="perk-points-header">
-                            <div class="perk-points-remaining">
+                            <div class="perk-points-remaining" aria-live="polite">
                                 <span class="perk-points-num">${remaining}</span>
                                 <span class="perk-points-label">Points Remaining</span>
                             </div>
                             <div class="perk-points-dots">
                                 ${Array(this.totalPerkPoints).fill(0).map((_, i) => `<div class="perk-dot ${i < usedPoints ? 'used' : 'available'}"></div>`).join('')}
                             </div>
+                        </div>
+                        <div class="setup-presets" aria-label="Advantage presets">
+                            <button type="button" class="btn btn-sm" data-setup-focus="perk-balanced" onclick="GameUI.applyAdvantagePreset('balanced')">Balanced</button>
+                            <button type="button" class="btn btn-sm" data-setup-focus="perk-field" onclick="GameUI.applyAdvantagePreset('field')">Field first</button>
+                            <button type="button" class="btn btn-sm" data-setup-focus="perk-media" onclick="GameUI.applyAdvantagePreset('media')">Media first</button>
                         </div>
                         <div class="perk-grid">
                             ${perkData.map(p => `
@@ -440,11 +481,11 @@ window.GameUI = {
                                     </div>
                                     <div class="perk-desc">${p.desc}</div>
                                     <div class="perk-controls">
-                                        <button class="perk-btn" aria-label="Decrease ${p.name}" onclick="GameUI.adjustPerk('${p.key}', -1)" ${p.val <= 0 ? 'disabled' : ''}>−</button>
+                                        <button class="perk-btn" data-setup-focus="perk-${p.key}-minus" aria-label="Decrease ${p.name}" onclick="GameUI.adjustPerk('${p.key}', -1)" ${p.val <= 0 ? 'disabled' : ''}>−</button>
                                         <div class="perk-pips">
                                             ${[1,2,3].map(i => `<div class="perk-pip ${i <= p.val ? 'filled' : ''}"></div>`).join('')}
                                         </div>
-                                        <button class="perk-btn" aria-label="Increase ${p.name}" onclick="GameUI.adjustPerk('${p.key}', 1)" ${p.val >= 3 || remaining <= 0 ? 'disabled' : ''}>+</button>
+                                        <button class="perk-btn" data-setup-focus="perk-${p.key}-plus" aria-label="Increase ${p.name}" onclick="GameUI.adjustPerk('${p.key}', 1)" ${p.val >= 3 || remaining <= 0 ? 'disabled' : ''}>+</button>
                                     </div>
                                 </div>
                             `).join('')}
@@ -468,12 +509,17 @@ window.GameUI = {
 
         content.innerHTML = `
             <div class="setup-stage-card">
-                <div class="setup-stage-header">
-                    <div class="setup-step-badge">Step ${this.setupStep} of ${totalSteps}</div>
-                    <div class="setup-step-copy">${this.getSetupStepSupportCopy()}</div>
-                </div>
                 ${stageContent}
             </div>`;
+        const roster = content.querySelector('#roster-search');
+        if (roster && this.rosterQuery) {
+            roster.value = this.rosterQuery;
+            this.filterRoster(this.rosterQuery);
+        }
+        if (focusKey) {
+            const same = [...content.querySelectorAll('[data-setup-focus]')].find(el => el.dataset.setupFocus === focusKey && !el.disabled);
+            (same || nextBtn).focus({ preventScroll:true });
+        }
     },
 
     renderPlatformRow(issue, stance, handler) {
@@ -489,7 +535,7 @@ window.GameUI = {
                 </div>
                 <div class="platform-stops">
                     ${stops.map(v => `
-                        <button aria-label="${issue.label}: ${v===0?'centrist':Math.abs(v)+' steps toward '+(v<0?issue.left:issue.right)}" aria-pressed="${stance===v}" class="platform-stop ${stance === v ? 'selected' : ''}" onclick="${handler}('${issue.key}', ${v})">
+                        <button data-setup-focus="platform-${issue.key}-${v}" aria-label="${issue.label}: ${v===0?'centrist':Math.abs(v)+' steps toward '+(v<0?issue.left:issue.right)}" aria-pressed="${stance===v}" class="platform-stop ${stance === v ? 'selected' : ''}" onclick="${handler}('${issue.key}', ${v})">
                             ${v === 0 ? '◈' : ''}
                         </button>`).join('')}
                 </div>
@@ -504,7 +550,6 @@ window.GameUI = {
 
     getSetupFlowSteps() {
         return [
-            { id: 1, label: 'Mode', icon: '🎯' },
             { id: 2, label: 'Party', icon: '🏳️' },
             { id: 3, label: 'Nominee', icon: '🧑' },
             { id: 4, label: 'Opponent', icon: '🛡️' },
@@ -517,44 +562,65 @@ window.GameUI = {
 
     renderSetupProgress() {
         const steps = this.getSetupFlowSteps();
-        const completion = ((this.setupStep - 1) / (steps.length - 1)) * 100;
+        const current = steps.findIndex(step => step.id === this.setupStep);
+        const completion = (Math.max(0,current) / (steps.length - 1)) * 100;
 
         return `
-            <div class="setup-progress-shell">
-                <div class="setup-progress-line">
+            <nav class="setup-progress-shell" aria-label="Campaign setup progress">
+                <div class="setup-step-count" aria-live="polite">Step ${current + 1} of ${steps.length}</div>
+                <div class="setup-progress-line" aria-hidden="true">
                     <div class="setup-progress-line-fill" style="width:${completion}%"></div>
                 </div>
                 <div class="setup-progress-steps">
-                    ${steps.map((step, index) => {
+                    ${steps.map(step => {
                         const isComplete = step.id < this.setupStep;
                         const isCurrent = step.id === this.setupStep;
                         return `
-                            <div class="setup-progress-step ${isCurrent ? 'current' : ''} ${isComplete ? 'complete' : ''}">
-                                <div class="setup-progress-node">${step.icon}</div>
-                                <div class="setup-progress-label">${step.label}</div>
-                            </div>`;
+                            <button type="button" class="setup-progress-step ${isCurrent ? 'current' : ''} ${isComplete ? 'complete' : ''}" aria-label="${step.label}" ${isCurrent ? 'aria-current="step"' : ''} ${!isComplete ? 'disabled' : ''} onclick="GameUI.jumpToSetupStep(${step.id})">
+                                <span class="setup-progress-node" aria-hidden="true">${step.icon}</span>
+                                <span class="setup-progress-label">${step.label}</span>
+                            </button>`;
                     }).join('')}
                 </div>
-            </div>`;
+            </nav>`;
     },
 
-    getSetupStepSupportCopy() {
-        const copy = {
-            1: 'Campaign mode changes who you control and how chaotic the race becomes.',
-            2: 'Party choice determines your bench, coalition targets, and map baseline.',
-            3: 'Candidate stats feed directly into enthusiasm, debates, media handling, and fundraising.',
-            4: 'Opponent choice sets the strategic challenge for the entire general-election run.',
-            5: 'Running mates affect both campaign attributes and state-level advantages.',
-            6: 'Difficulty adjusts fundraising pressure, volatility, and forgiveness.',
-            7: 'Early advantages trade flexibility for a sharper opening position.',
-            8: 'Your platform decides which states reward you — and the base is watching. You can shift later, but flip-flops cost credibility.',
+    jumpToSetupStep(step) {
+        if (!this.getSetupFlowSteps().some(section => section.id === step)) return;
+        this.setupStep = step;
+        this.rosterQuery = '';
+        this.renderSetupStep();
+        window.scrollTo({ top:0, behavior:'instant' });
+        const title = document.getElementById('setup-title');
+        title.tabIndex = -1;
+        title.focus({ preventScroll:true });
+    },
+
+    pickSetupOpponent() {
+        const party = this.playerParty === 'democrat' ? 'republicans' : 'democrats';
+        const candidate = window.CandidateData[party][0];
+        if (!candidate) return;
+        this.rosterTab = 'modern';
+        this.rosterQuery = '';
+        this.selectCandidate(candidate.id, true);
+        this.showToast(`${candidate.name} selected as opponent.`, 'info');
+    },
+
+    pickSetupRunningMate() {
+        const nominee = this.getPlayerCandidateSelection();
+        if (!nominee) return;
+        const option = window.VPData.chooseRunningMate(nominee, 0);
+        if (option) this.selectVPOption(option.id);
+    },
+
+    applyAdvantagePreset(name) {
+        const presets = {
+            balanced: { warChest:2, groundSwell:2, mediaDarling:1, partyMachine:2, digitalArmy:1, teflonCandidate:0 },
+            field: { warChest:1, groundSwell:3, mediaDarling:0, partyMachine:3, digitalArmy:0, teflonCandidate:1 },
+            media: { warChest:2, groundSwell:0, mediaDarling:3, partyMachine:0, digitalArmy:2, teflonCandidate:1 },
         };
-
-        return copy[this.setupStep] || '';
-    },
-
-    selectMode(mode) {
-        this.selectedMode = mode;
+        if (!Object.hasOwn(presets,name)) return;
+        this.campaignPerks = { ...presets[name] };
         this.renderSetupStep();
     },
     getPlayerCandidateSelection() {
@@ -564,8 +630,11 @@ window.GameUI = {
         return this.playerParty === 'democrat' ? this.selectedRepublican : this.selectedDemocrat;
     },
     selectParty(party) {
+        if (this.playerParty !== party) {
+            this.setupPlatform = null;
+            this.selectedVP = null;
+        }
         this.playerParty = party;
-        this.selectedVP = null;
         this.renderSetupStep();
     },
     selectDifficulty(diff) {
@@ -585,7 +654,7 @@ window.GameUI = {
                 <div>
                     <div class="ticket-preview-label">Running Mate</div>
                     <div class="ticket-preview-name">${vp ? vp.name : 'Select a VP'}</div>
-                    <div class="ticket-preview-meta">${vp ? `${vp.title} • ${vp.homeState}` : 'Five curated options and a wildcard bench below.'}</div>
+                    <div class="ticket-preview-meta">${vp ? `${vp.title} • ${vp.homeState}` : 'Choose from the shortlist or wildcard bench.'}</div>
                 </div>
             </div>`;
     },
@@ -616,7 +685,7 @@ window.GameUI = {
         const tag = option.source === 'wildcard' ? (option.wildcardLabel || 'WILDCARD') : 'SHORTLIST';
         const swingTargets = (option.regionalTargets || []).length ? option.regionalTargets.join(', ') : 'National validator';
         return `
-            <div role="button" tabindex="0" aria-pressed="${!!isSelected}" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();GameUI.selectVPOption('${option.id}')}" class="candidate-card vp-card ${isSelected ? `selected ${partyClass}` : ''}" onclick="GameUI.selectVPOption('${option.id}')">
+            <div role="button" tabindex="0" data-setup-focus="vp-${option.id}" aria-pressed="${!!isSelected}" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();GameUI.selectVPOption('${option.id}')}" class="candidate-card vp-card ${isSelected ? `selected ${partyClass}` : ''}" onclick="GameUI.selectVPOption('${option.id}')">
                 <div class="wildcard-badge">${tag}</div>
                 <div class="candidate-portrait">${window.Portraits.html(option)}</div>
                 <div class="candidate-name">${option.name}</div>
@@ -664,7 +733,7 @@ window.GameUI = {
                     ${this.createStatBar('Fundraising', candidate.fundraising, barClass)}
                 </div>
                 <p class="candidate-hook">${window.CandidateHooks.describe(candidate)}</p>
-                <button class="btn btn-sm btn-primary" aria-label="Select ${candidate.name}" aria-pressed="${!!isSelected}" onclick="GameUI.selectCandidate('${candidate.id}', ${!!isOpponent})">${isSelected?'SELECTED':'SELECT'}</button>
+                <button type="button" class="btn btn-sm btn-primary" data-setup-focus="candidate-${candidate.id}" aria-label="Select ${candidate.name}" aria-pressed="${!!isSelected}" onclick="GameUI.selectCandidate('${candidate.id}', ${!!isOpponent})">${isSelected?'SELECTED':'SELECT'}</button>
                 <button class="btn btn-sm" onclick="GameUI.compareCandidate('${candidate.id}')">COMPARE / DETAILS</button>
                 <div class="candidate-slogan">"${candidate.slogan}"</div>
             </div>`;
@@ -688,8 +757,15 @@ window.GameUI = {
     },
 
     filterRoster(value) {
+        this.rosterQuery = value;
         const query=value.trim().toLowerCase();
-        document.querySelectorAll('#setup-content .candidate-grid .candidate-card').forEach(card=>card.hidden=!card.textContent.toLowerCase().includes(query));
+        const cards = [...document.querySelectorAll('#setup-content .candidate-grid .candidate-card:not(.create-candidate-card)')];
+        cards.forEach(card => { card.hidden = !card.textContent.toLowerCase().includes(query); });
+        const message = document.getElementById('roster-search-status');
+        if (message) {
+            const matches = cards.filter(card => !card.hidden).length;
+            message.textContent = !query ? '' : matches ? `${matches} found.` : 'No matches. Try a different name or state.';
+        }
     },
 
     // ═══════════════════════════════════════════════
@@ -712,7 +788,9 @@ window.GameUI = {
 
     loadCustomCandidates() {
         try {
-            window.CandidateData.custom = JSON.parse(localStorage.getItem('election2028_custom_candidates') || '[]').map(c=>window.CandidateData.completeProfile(c));
+            const profiles = JSON.parse(localStorage.getItem('election2028_custom_candidates') || '[]');
+            window.CandidateData.custom = Array.isArray(profiles)
+                ? profiles.map(profile => window.CandidateData.customProfile(profile)).filter(Boolean) : [];
         } catch (e) {
             window.CandidateData.custom = [];
         }
@@ -824,7 +902,15 @@ window.GameUI = {
         const mount = document.getElementById('builder-preview');
         if (!mount) return;
         const color = this.builderState.party === 'Democrat' ? '#2166d4' : '#d42121';
-        mount.innerHTML = `<div class="builder-preview-2d" style="--builder-color:${color}"><div>${this.builderState.portraitEmoji}</div><strong>${this.builderState.name || 'YOUR CANDIDATE'}</strong><span>2D BROADCAST AVATAR</span></div>`;
+        const preview = document.createElement('div');
+        preview.className = 'builder-preview-2d';
+        preview.style.setProperty('--builder-color', color);
+        const emoji = document.createElement('div');
+        emoji.textContent = this.builderState.portraitEmoji;
+        const name = document.createElement('strong');
+        name.textContent = this.builderState.name || 'YOUR CANDIDATE';
+        preview.append(emoji, name);
+        mount.replaceChildren(preview);
     },
 
     stopBuilderPreview() {
@@ -873,10 +959,11 @@ window.GameUI = {
             ],
         };
         window.CandidateData.custom = window.CandidateData.custom || [];
-        window.CandidateData.custom.push(window.CandidateData.completeProfile(cand));
+        const profile = window.CandidateData.customProfile(cand);
+        if (!profile) { this.showToast('Enter a readable candidate name.', 'warning'); return; }
+        window.CandidateData.custom.push(profile);
         this.saveCustomCandidatesToStorage();
-        this.stopBuilderPreview();
-        document.getElementById('modal-overlay').classList.add('hidden');
+        this.closeModal();
         this.rosterTab = 'custom';
         this.showToast(`${cand.name} enters the race!`, 'success');
         this.renderSetupStep();
@@ -908,19 +995,19 @@ window.GameUI = {
         const pool = this.getRosterPool(party, this.rosterTab);
         const cards = pool.map(c => this.renderCandidateCard(c, selected, isOpponent)).join('');
         const createCard = this.rosterTab === 'custom' && !isOpponent ? `
-            <div class="candidate-card create-candidate-card" onclick="GameUI.showCandidateBuilder()">
-                <div style="font-size:2.4rem;margin-bottom:8px;">＋</div>
-                <div style="font-weight:800;">CREATE YOUR OWN</div>
-                <div class="text-muted" style="font-size:0.75rem;margin-top:4px;">Name, look, and stats — then run them for president.</div>
-            </div>` : '';
+            <button type="button" class="candidate-card create-candidate-card" data-setup-focus="new-custom" onclick="GameUI.showCandidateBuilder()">
+                <strong>＋ Create a candidate</strong>
+                <span class="text-muted">Choose their name, look, and campaign strengths.</span>
+            </button>` : '';
         const emptyNote = !pool.length && !createCard
             ? `<div class="text-muted" style="padding:2rem;text-align:center;">No ${this.rosterTab === 'custom' ? 'custom candidates for this party yet — create one from your own nominee step' : 'candidates here'}.</div>`
             : '';
         return `
-            <div class="roster-tabs">
-                ${tabs.map(t => `<button class="roster-tab ${this.rosterTab === t.id ? 'active' : ''}" onclick="GameUI.setRosterTab('${t.id}')">${t.label}</button>`).join('')}
+            <div class="roster-tabs" role="group" aria-label="Candidate roster">
+                ${tabs.map(t => `<button class="roster-tab ${this.rosterTab === t.id ? 'active' : ''}" aria-pressed="${this.rosterTab === t.id}" data-setup-focus="roster-${t.id}" onclick="GameUI.setRosterTab('${t.id}')">${t.label}</button>`).join('')}
             </div>
-            <label for="roster-search">Find a politician</label><input id="roster-search" class="roster-search" type="search" placeholder="Name, title, or slogan" oninput="GameUI.filterRoster(this.value)">
+            <label class="roster-filter" for="roster-search">Find a politician <input id="roster-search" class="roster-search" type="search" placeholder="Name, state, or trait" oninput="GameUI.filterRoster(this.value)"></label>
+            <p id="roster-search-status" class="roster-search-status" role="status"></p>
             <div class="candidate-grid">${createCard}${cards}</div>${emptyNote}
             ${this.rosterTab === 'custom' && pool.length ? `
             <div class="custom-manage-row">
@@ -949,9 +1036,12 @@ window.GameUI = {
             if (candidate.party === 'Democrat') this.selectedDemocrat = candidate;
             else this.selectedRepublican = candidate;
         } else {
+            if (this.getPlayerCandidateSelection()?.id !== candidateId) {
+                this.setupPlatform = null;
+                this.selectedVP = null;
+            }
             if (candidate.party === 'Democrat') this.selectedDemocrat = candidate;
             else this.selectedRepublican = candidate;
-            this.selectedVP = null;
         }
         this.renderSetupStep();
     },
@@ -980,15 +1070,12 @@ window.GameUI = {
             this.launchGame();
             return;
         }
-        this.setupStep++;
-        this.renderSetupStep();
+        this.jumpToSetupStep(this.setupStep + 1);
     },
 
     prevSetupStep() {
-        if (this.setupStep > 1) {
-            this.setupStep--;
-            this.renderSetupStep();
-        }
+        if (this.setupStep === 2) this.showScreen('title');
+        else this.jumpToSetupStep(this.setupStep - 1);
     },
 
     launchGame() {
@@ -996,6 +1083,7 @@ window.GameUI = {
         const oppCand = this.getOpponentCandidateSelection();
         const playerVP = this.selectedVP;
         window.GameEngine.initGame(playerCand, oppCand, this.selectedMode, this.selectedDifficulty,this.scenarioSeed);
+        window.SaveStore.beginCareer(window.GameEngine.state);
         const opponentVP = window.VPData.chooseRunningMate(oppCand);
         window.GameEngine.assignRunningMates(playerVP, opponentVP);
         if (this.setupPlatform) window.GameEngine.state.platform = { ...this.setupPlatform };
@@ -1027,9 +1115,17 @@ window.GameUI = {
             c.scandalVulnerability = Math.max(0, c.scandalVulnerability - perks.teflonCandidate * 10);
         }
 
+        window.GameEngine.state.campaignPosture = 'positive';
+        window.CampaignDepth.generatePolls(window.GameEngine.state);
         this.showScreen('game');
         this.renderGameScreen();
-        localStorage.setItem('election2028_matchup',JSON.stringify({selectedDemocrat:this.selectedDemocrat,selectedRepublican:this.selectedRepublican,selectedVP:this.selectedVP,playerParty:this.playerParty,selectedDifficulty:this.selectedDifficulty,selectedMode:this.selectedMode,campaignPerks:this.campaignPerks,setupPlatform:this.setupPlatform}));
+        try {
+            localStorage.setItem('election2028_matchup', JSON.stringify({
+                selectedDemocrat: this.selectedDemocrat.id, selectedRepublican: this.selectedRepublican.id,
+                selectedVP: this.selectedVP?.id, playerParty: this.playerParty, selectedDifficulty: this.selectedDifficulty,
+                campaignPerks: this.campaignPerks, setupPlatform: this.setupPlatform
+            }));
+        } catch { /* The game is still playable when browser storage is disabled. */ }
         this.autoSave();
         this.showToast(`Campaign launched! ${playerCand.name} / ${playerVP ? playerVP.name : 'TBD'} is on the ballot.`, 'success');
     },
@@ -1049,7 +1145,8 @@ window.GameUI = {
         const gs = window.GameEngine.state;
         if (!gs) return;
         const topBar = document.getElementById('game-top-bar');
-        const map = window.GameEngine.calculateElectoralMap();
+        const polling = window.GameEngine.getObservedPolling();
+        const map = window.GameEngine.calculateElectoralMap(polling);
         const weekLabel = window.GameEngine.getWeekLabel();
 
         const momClass = gs.campaign.momentum > 5 ? 'momentum-up' : gs.campaign.momentum < -5 ? 'momentum-down' : 'momentum-flat';
@@ -1074,9 +1171,9 @@ window.GameUI = {
             <div class="top-bar-center">
                 <div class="polling-pill polling-pill-large">
                     <span class="topbar-kicker">National</span>
-                    <span style="color:${pColor}">You ${Math.round(window.GameEngine.calculateNationalPolling(true))}%</span>
+                    <span style="color:${pColor}">You ${Math.round(window.GameEngine.calculateNationalPolling(true,'player',polling))}%</span>
                     <span class="text-muted">vs</span>
-                    <span style="color:${oColor}">Opp ${Math.round(window.GameEngine.calculateNationalPolling(true,'opponent'))}%</span>
+                    <span style="color:${oColor}">Opp ${Math.round(window.GameEngine.calculateNationalPolling(true,'opponent',polling))}%</span>
                 </div>
                 ${gs.phase === 'primary' && gs.primary ? `
                 <div class="polling-pill">
@@ -1106,14 +1203,17 @@ window.GameUI = {
                 </div>` : ''}
             </div>
             <div class="top-bar-right">
-                <div class="cash-display">$${this.formatMoney(gs.finances.cashOnHand)}</div>
-                <span class="action-slots">${3-(gs.commandState?.week===gs.week?gs.commandState.used:0)}/3 actions</span>
-                ${gs.concurrentCampaign?'<button class="btn btn-sm" onclick="GameUI.openGoverning()">GOVERN</button>':''}
-                <div class="momentum-display ${momClass}">
-                    ${momIcon} <span>${Math.round(Math.abs(gs.campaign.momentum))}</span>
+                <div class="campaign-status" aria-label="Campaign resources">
+                    <div class="cash-display" aria-label="Campaign cash $${this.formatMoney(gs.finances.cashOnHand)}">$${this.formatMoney(gs.finances.cashOnHand)}</div>
+                    <span class="action-slots">${3-(gs.commandState?.week===gs.week?gs.commandState.used:0)}/3 actions</span>
+                    <div class="momentum-display ${momClass}" title="Momentum">${momIcon} <span>${Math.round(Math.abs(gs.campaign.momentum))}</span></div>
                 </div>
-                <button class="btn btn-sm" aria-label="Save game" onclick="GameUI.saveGame()" ${gs.difficulty==='iron'?'disabled':''}>💾</button>
-                <button class="btn btn-primary btn-sm" onclick="GameUI.handleEndWeek()">ADVANCE →</button>
+                <div class="campaign-controls">
+                    <button type="button" class="btn btn-sm mobile-quick-ads" onclick="GameUI.showAdBuyModal()">Plan ads</button>
+                    ${gs.concurrentCampaign?'<button class="btn btn-sm campaign-govern" onclick="GameUI.openGoverning()">GOVERN</button>':''}
+                    <button class="btn btn-sm campaign-save" aria-label="Save game" title="Save game" onclick="GameUI.saveGame()" ${gs.difficulty==='iron'?'disabled':''}>💾</button>
+                    <button class="btn btn-primary btn-sm campaign-advance" onclick="GameUI.handleEndWeek()">ADVANCE →</button>
+                </div>
             </div>`;
     },
 
@@ -1175,7 +1275,7 @@ window.GameUI = {
                 </button>
                 <button class="btn action-btn" onclick="GameUI.doActivity('debatePrep')">
                     <span class="action-icon">📋</span>
-                    <span class="action-copy"><span class="action-label">Debate Prep</span><span class="action-desc">Trade a week of work for cleaner answers under pressure.</span></span>
+                    <span class="action-copy"><span class="action-label">Debate Prep</span><span class="action-desc">Spend one action to strengthen an answer at the next debate. ${gs.debatePreparation || 0}/3 answers prepared.</span></span>
                 </button>
                 <button class="btn action-btn" onclick="GameUI.showPlatformModal()">
                     <span class="action-icon">🧭</span>
@@ -1196,7 +1296,7 @@ window.GameUI = {
                 </button>
                 <button class="btn action-btn" onclick="GameUI.doActivity('fieldOffice')">
                     <span class="action-icon">🏢</span>
-                    <span class="action-copy"><span class="action-label">Open Field Office</span><span class="action-desc">Build durable organizing strength in a target market.</span></span>
+                    <span class="action-copy"><span class="action-label">Field Training</span><span class="action-desc">Improve national organizing and turnout. Use Campaign HQ to build state offices.</span></span>
                     <span class="action-cost">$200K</span>
                 </button>
                 <button class="btn action-btn" onclick="GameUI.doActivity('surrogateDeployment')">
@@ -1213,18 +1313,18 @@ window.GameUI = {
             </div>
             <div class="panel-section">
                 <div class="panel-section-title">Posture</div>
-                <div class="strategy-option ${this.currentStrategy === 'positive' ? 'selected' : ''}" onclick="GameUI.setStrategy('positive')">
+                <button type="button" class="strategy-option ${(gs.campaignPosture || 'positive') === 'positive' ? 'selected' : ''}" aria-pressed="${(gs.campaignPosture || 'positive') === 'positive'}" onclick="GameUI.setStrategy('positive')">
                     <span class="strategy-icon">☀️</span>
                     <div class="strategy-info"><h4>Go Positive</h4><p>Build approval, win persuadables</p></div>
-                </div>
-                <div class="strategy-option ${this.currentStrategy === 'contrast' ? 'selected' : ''}" onclick="GameUI.setStrategy('contrast')">
+                </button>
+                <button type="button" class="strategy-option ${gs.campaignPosture === 'contrast' ? 'selected' : ''}" aria-pressed="${gs.campaignPosture === 'contrast'}" onclick="GameUI.setStrategy('contrast')">
                     <span class="strategy-icon">⚖️</span>
                     <div class="strategy-info"><h4>Contrast</h4><p>Balanced offense and defense</p></div>
-                </div>
-                <div class="strategy-option ${this.currentStrategy === 'negative' ? 'selected' : ''}" onclick="GameUI.setStrategy('negative')">
+                </button>
+                <button type="button" class="strategy-option ${gs.campaignPosture === 'negative' ? 'selected' : ''}" aria-pressed="${gs.campaignPosture === 'negative'}" onclick="GameUI.setStrategy('negative')">
                     <span class="strategy-icon">🔥</span>
                     <div class="strategy-info"><h4>Scorched Earth</h4><p>Destroy opponent at any cost</p></div>
-                </div>
+                </button>
             </div>`;
     },
 
@@ -1238,14 +1338,21 @@ window.GameUI = {
             if (hired) return `<div class="hq-staff-card hired"><div class="hq-card-icon">${def.icon}</div><div><span>${def.label}</span><strong>${hired.name}</strong><small>Skill ${hired.skill} · Loyalty ${Math.round(hired.loyalty)} · Burnout ${Math.round(hired.burnout)}%</small></div></div>`;
             return `<div class="hq-staff-card"><div class="hq-card-icon">${def.icon}</div><div class="hq-staff-main"><span>${def.label}</span>${def.candidates.map(c => `<div class="staff-candidate"><div><strong>${c.name}</strong><small>${c.trait} · Skill ${c.skill}<br>${c.effect}</small></div><button class="btn btn-sm" ${gs.finances.cashOnHand < c.hire ? 'disabled' : ''} onclick="GameUI.hireCampaignStaff('${role}','${c.id}')">HIRE ${CD.money(c.hire)}</button></div>`).join('')}</div></div>`;
         }).join('');
+        const observed = window.GameEngine.getObservedPolling();
         const battlegrounds = window.StateData.filter(s => s.isBattleground).sort((a,b) => {
-            const pa = window.GameEngine.getObservedPolling()[a.id], pb = window.GameEngine.getObservedPolling()[b.id];
+            const pa = observed[a.id], pb = observed[b.id];
             return Math.abs(pa.player-pa.opponent)-Math.abs(pb.player-pb.opponent);
         }).slice(0,10);
-        const offices = battlegrounds.map(st => {
+        const officeStates = new Set([
+            ...Object.keys(hq.offices),
+            ...(window.GameEngine.upcomingPrimaryContest()?.states || []),
+            ...battlegrounds.map(state => state.id)
+        ]);
+        const offices = [...officeStates].map(id => window.StateData.find(state => state.id === id)).filter(Boolean).map(st => {
             const office = hq.offices[st.id] || { level:0, organizers:0, contact:0 };
             const nextCost = [300000,475000,700000][office.level];
-            return `<div class="hq-office"><div><strong>${st.name}</strong><small>LEVEL ${office.level} · ${office.organizers} ORGANIZERS · CONTACT ${Math.round(office.contact)}%</small></div><button class="btn btn-sm" ${office.level >= 3 || gs.finances.cashOnHand < nextCost ? 'disabled' : ''} onclick="GameUI.upgradeFieldOffice('${st.id}')">${office.level >= 3 ? 'MAXIMUM' : `UPGRADE ${CD.money(nextCost)}`}</button></div>`;
+            return `<div class="hq-office"><div><strong>${st.name}</strong><small>LEVEL ${office.level} · ${office.organizers} ORGANIZERS · CONTACT ${Math.round(office.contact)}%${office.level ? ' · ' + CD.money(office.level * 45000) + '/wk' : ''}</small></div><div><button class="btn btn-sm" ${office.level >= 3 || gs.finances.cashOnHand < nextCost ? 'disabled' : ''} onclick="GameUI.upgradeFieldOffice('${st.id}')">${office.level >= 3 ? 'MAXIMUM' : `UPGRADE ${CD.money(nextCost)} + $45K/wk`}</button>
+                ${office.level ? `<button type="button" class="btn btn-sm" aria-label="Close ${st.name} field office" onclick="GameUI.closeFieldOffice('${st.id}')">CLOSE OFFICE</button>` : ''}</div></div>`;
         }).join('');
         const blocs = hq.blocs.map(b => `<div class="hq-bloc"><span>${b.icon} ${b.name}</span><strong>${b.support.toFixed(0)}% SUPPORT</strong><div class="hq-meter"><i style="width:${b.support}%"></i></div><small>Turnout ${b.turnout.toFixed(0)} · Contact ${b.contact.toFixed(0)} · ${b.issue}</small></div>`).join('');
         const polls = battlegrounds.map(st => {
@@ -1254,7 +1361,11 @@ window.GameUI = {
             const internal = poll.internal ? `<small>INTERNAL: ${poll.internal.margin >= 0 ? 'YOU' : 'OPP'} +${Math.abs(poll.internal.margin).toFixed(1)} ±${poll.internal.moe.toFixed(1)}</small>` : '<small>Hire a pollster to unlock internal modeling.</small>';
             return `<div class="hq-poll"><span>${st.id} · ${st.electoralVotes} EV</span><strong>${leader.toUpperCase()} +${Math.abs(poll.margin).toFixed(1)}</strong><em>±${poll.moe.toFixed(1)} · n=${poll.sample}</em>${internal}</div>`;
         }).join('');
-        this.showModal('🏢 CAMPAIGN HEADQUARTERS', `<div class="hq-summary"><div><span>OPERATION</span><strong>${hq.operationScore}</strong></div><div><span>WEEKLY PAYROLL</span><strong>${CD.money(hq.weeklyPayroll)}</strong></div><div><span>FIELD STATES</span><strong>${Object.keys(hq.offices).length}</strong></div><div><span>CASH</span><strong>$${this.formatMoney(gs.finances.cashOnHand)}</strong></div></div><div class="hq-tabs"><section><h4>CAMPAIGN STAFF</h4><div class="hq-staff-grid">${staff}</div></section><section><h4>FIELD ORGANIZATION</h4><div class="hq-office-list">${offices}</div></section><section><h4>VOTER COALITION</h4><div class="hq-bloc-grid">${blocs}</div></section><section><h4>POLLING INTELLIGENCE</h4><p class="text-muted">Published polls are estimates, not the hidden electorate. Sample size, volatility, and pollster quality determine uncertainty.</p><div class="hq-poll-grid">${polls}</div></section></div>`);
+        const outlook = CD.budgetOutlook(gs);
+        const balance = (outlook.expectedCash < 0 ? '−$' : '$') + this.formatMoney(Math.abs(outlook.expectedCash));
+        this.showModal('🏢 CAMPAIGN HEADQUARTERS', `<div class="hq-summary"><div><span>OPERATION</span><strong>${hq.operationScore}</strong></div><div><span>WEEKLY PAYROLL</span><strong>${CD.money(hq.weeklyPayroll)}</strong></div><div><span>FIELD STATES</span><strong>${Object.keys(hq.offices).length}</strong></div><div><span>CASH</span><strong>$${this.formatMoney(gs.finances.cashOnHand)}</strong></div></div>
+            <p class="text-muted">Estimated next week: $${this.formatMoney(outlook.expectedIncome)} raised · $${this.formatMoney(outlook.obligations)} committed · ${balance} balance before new purchases.</p>
+            <div class="hq-tabs"><section><h4>CAMPAIGN STAFF</h4><div class="hq-staff-grid">${staff}</div></section><section><h4>FIELD ORGANIZATION</h4><div class="hq-office-list">${offices}</div></section><section><h4>VOTER COALITION</h4><div class="hq-bloc-grid">${blocs}</div></section><section><h4>POLLING INTELLIGENCE</h4><p class="text-muted">Published polls have sampling uncertainty. A pollster unlocks a second, narrower estimate.</p><div class="hq-poll-grid">${polls}</div></section></div>`);
     },
 
     hireCampaignStaff(role, candidateId) {
@@ -1269,9 +1380,16 @@ window.GameUI = {
         if (result.ok) { this.autoSave(); this.updateTopBar(); this.showCampaignHQ(); }
     },
 
+    closeFieldOffice(stateId) {
+        const result = window.CampaignDepth.closeOffice(stateId);
+        this.showToast(result.message, result.ok ? 'success' : 'warning');
+        if (result.ok) { this.updateTopBar(); this.showCampaignHQ(); }
+    },
+
     setStrategy(strategy) {
-        this.currentStrategy = strategy;
+        window.GameEngine.state.campaignPosture = strategy;
         this.renderActionPanel();
+        this.autoSave();
     },
 
     // ═══════════════════════════════════════════════
@@ -1319,11 +1437,10 @@ window.GameUI = {
 
             </details>
             ${gs.phase==='primary'?this.buildPrimaryScoreboard(gs):''}
-            <div class="tab-bar">
-                <button class="tab-btn ${this.activeTab === 'map' ? 'active' : ''}" onclick="GameUI.switchTab('map')">Electoral Map</button>
-                <button class="tab-btn ${this.activeTab === 'events' ? 'active' : ''}" onclick="GameUI.switchTab('events')">Events ${this.weeklyEvents.length > 0 ? '(' + this.weeklyEvents.length + ')' : ''}</button>
-                <button class="tab-btn ${this.activeTab === 'stats' ? 'active' : ''}" onclick="GameUI.switchTab('stats')">Campaign Stats</button>
-                <button class="tab-btn ${this.activeTab === 'history' ? 'active' : ''}" onclick="GameUI.switchTab('history')">History</button>
+            <div class="tab-bar campaign-tabs" role="group" aria-label="Campaign reports">
+                ${[['map','Electoral Map'],['events',`Events${this.weeklyEvents.length ? ` (${this.weeklyEvents.length})` : ''}`],['stats','Campaign Stats'],['history','History']].map(([id,label]) =>
+                    `<button class="tab-btn ${this.activeTab === id ? 'active' : ''}" data-report="${id}" aria-controls="center-tab-content" aria-pressed="${this.activeTab === id}" onclick="GameUI.switchTab('${id}')">${label}</button>`
+                ).join('')}
             </div>
 
             <div id="center-tab-content"></div>`;
@@ -1333,9 +1450,10 @@ window.GameUI = {
 
     switchTab(tab) {
         this.activeTab = tab;
-        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-        document.querySelectorAll('.tab-btn').forEach(b => {
-            if (b.textContent.toLowerCase().startsWith(tab)) b.classList.add('active');
+        document.querySelectorAll('.campaign-tabs [data-report]').forEach(button => {
+            const active = button.dataset.report === tab;
+            button.classList.toggle('active',active);
+            button.setAttribute('aria-pressed',String(active));
         });
         this.renderTabContent();
     },
@@ -1346,7 +1464,7 @@ window.GameUI = {
 
         switch (this.activeTab) {
             case 'map':
-                if (this.isMobile && this.mapViewMode === 'list') {
+                if (this.mapViewMode === 'list') {
                     this.renderMapListView(container);
                 } else {
                     this.renderMap(container);
@@ -1363,12 +1481,13 @@ window.GameUI = {
     // ═══════════════════════════════════════════════
     renderMap(container) {
         const gs = window.GameEngine.state;
-        const map = window.GameEngine.calculateElectoralMap();
+        const polling = window.GameEngine.getObservedPolling();
+        const map = window.GameEngine.calculateElectoralMap(polling);
         const battlegroundCount = window.StateData.filter((state) => state.isBattleground).length;
-        const leaningCount = Object.values(window.GameEngine.getObservedPolling()).filter((poll) => Math.abs(poll.player - poll.opponent) <= 6).length;
+        const leaningCount = Object.values(polling).filter(poll => Math.abs(poll.player - poll.opponent) <= 6).length;
 
         // Build SVG map using real state shapes
-        const svgMap = window.USMapPaths ? this.buildSVGMap(gs) : this.buildFallbackMap(gs);
+        const svgMap = window.USMapPaths ? this.buildSVGMap(gs,{ polling }) : this.buildFallbackMap(gs,polling);
 
         container.innerHTML = `
             <div class="map-stage-shell">
@@ -1376,7 +1495,7 @@ window.GameUI = {
                     <div>
                         <div class="map-stage-kicker">Electoral Map</div>
                         <h3 class="map-stage-title">Race board</h3>
-                        <div class="map-stage-copy">Live polling by state with battleground pressure, VP footprints, and real EV math.</div>
+                        <div class="map-stage-copy">Projection from published polls</div>
                     </div>
                     <div class="map-stage-meta">
                         <div class="map-stage-meta-card">
@@ -1407,6 +1526,7 @@ window.GameUI = {
                         <div class="map-score-value">${map.opponentEV}</div>
                     </div>
                 </div>
+                ${this.renderStateBrowseControls('List view')}
                 <div class="us-map-container svg-map-container map-stage-frame">
                     <div class="map-stage-grid"></div>
                     ${svgMap}
@@ -1421,20 +1541,35 @@ window.GameUI = {
                     <div class="legend-item"><div class="legend-color" style="background:#a01a1a"></div>Safe R</div>
                 </div>
             </div>
-            ${this.isMobile ? '<div style="text-align:center;margin-top:8px;"><button class="btn btn-sm btn-ghost" onclick="GameUI.toggleMapView()">📋 List View</button></div>' : ''}
-            <div id="state-detail-area"></div>`;
+            <div id="state-detail-area" class="state-detail-target" role="region" aria-label="State dossier" tabindex="-1"></div>`;
+        if (this.selectedMapState) this.handleStateClick(this.selectedMapState,false,polling);
     },
 
-    buildSVGMap(gs, opts) {
-        opts = opts || {};
+    renderStateBrowseControls(viewLabel) {
+        const options = [...window.StateData].sort((a,b) => a.name.localeCompare(b.name));
+        return `<div class="state-browse-controls">
+            <label for="state-browse">State dossier</label>
+            <select id="state-browse" aria-controls="state-detail-area" onchange="GameUI.handleStateClick(this.value)">
+                <option value="">Choose a state</option>
+                ${options.map(state => `<option value="${state.id}" ${this.selectedMapState === state.id ? 'selected' : ''}>${state.name}</option>`).join('')}
+            </select>
+            <button type="button" class="btn btn-sm" id="state-view-toggle" onclick="GameUI.toggleMapView()">${viewLabel}</button>
+        </div>`;
+    },
+
+    buildSVGMap(gs, opts={}) {
         const mapData = window.USMapPaths;
         const viewBox = mapData.viewBox || '0 0 960 600';
         const paths = [];
         const labels = [];
+        const polling = opts.polling || window.GameEngine.getObservedPolling();
+        const states = new Map(window.StateData.map(state => [state.id,state]));
+        const target = (id,label) => opts.fillOverride ? ' aria-hidden="true"' :
+            ` role="button" tabindex="0" aria-label="${label}" aria-controls="state-detail-area" aria-pressed="${this.selectedMapState === id}" onclick="GameUI.handleStateClick('${id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();GameUI.handleStateClick('${id}')}"`;
 
         for (const [abbr, data] of Object.entries(mapData.states)) {
-            const poll = window.GameEngine.getObservedPolling()[abbr];
-            const st = window.StateData.find(s => s.id === abbr);
+            const poll = polling[abbr];
+            const st = states.get(abbr);
             if (!poll || !st) continue;
 
             const margin = poll.player - poll.opponent;
@@ -1459,7 +1594,7 @@ window.GameUI = {
             paths.push(
                 `<path data-state="${abbr}" class="state-path state-${abbr}" d="${data.d}" ` +
                 `fill="${fillColor}" stroke="${strokeColor}" stroke-width="${strokeWidth}" ` +
-                `onclick="GameUI.handleStateClick('${abbr}')" style="cursor:pointer;transition:fill 0.2s ease;" >` +
+                `${data.external ? ' aria-hidden="true"' : target(abbr, title)}>` +
                 `<title>${title}</title></path>`
             );
 
@@ -1469,7 +1604,7 @@ window.GameUI = {
             const smallStates = ['VT', 'NH', 'WV', 'WY'];
             const fontSize = smallStates.includes(abbr) ? 10 : (st.electoralVotes > 15 ? 15 : st.electoralVotes > 8 ? 13 : 11);
             labels.push(
-                `<text x="${data.cx}" y="${data.cy}" text-anchor="middle" dominant-baseline="middle" ` +
+                `<text aria-hidden="true" x="${data.cx}" y="${data.cy}" text-anchor="middle" dominant-baseline="middle" ` +
                 `font-size="${fontSize}" font-weight="700" fill="#fff" ` +
                 `pointer-events="none" style="text-shadow:0 1px 2px rgba(0,0,0,0.7);">${abbr}</text>`
             );
@@ -1479,8 +1614,8 @@ window.GameUI = {
         const stack = [];
         (mapData.sideStack || []).forEach((abbr, i) => {
             const data = mapData.states[abbr];
-            const poll = window.GameEngine.getObservedPolling()[abbr];
-            const st = window.StateData.find(s => s.id === abbr);
+            const poll = polling[abbr];
+            const st = states.get(abbr);
             if (!data || !poll || !st) return;
 
             const margin = poll.player - poll.opponent;
@@ -1492,7 +1627,7 @@ window.GameUI = {
             const x = 960, y = 118 + i * 40;
 
             stack.push(
-                `<g class="map-side-chip" data-state="${abbr}" onclick="GameUI.handleStateClick('${abbr}')" style="cursor:pointer;">` +
+                `<g class="map-side-chip" data-state="${abbr}"${target(abbr,title)}>` +
                 `<line x1="${data.cx}" y1="${data.cy}" x2="${x}" y2="${y + 14}" stroke="rgba(255,255,255,0.15)" stroke-width="0.75" pointer-events="none"/>` +
                 `<rect x="${x}" y="${y}" width="30" height="28" rx="4" fill="${fillColor}" stroke="${strokeColor}" stroke-width="1.5" style="transition:fill 0.2s ease;"><title>${title}</title></rect>` +
                 `<text x="${x + 15}" y="${y + 15}" text-anchor="middle" dominant-baseline="middle" font-size="12" font-weight="700" fill="#fff" pointer-events="none">${abbr}</text>` +
@@ -1515,7 +1650,7 @@ window.GameUI = {
             }
         }
 
-        return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}" class="us-map-svg">` +
+        return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}" class="us-map-svg" role="${opts.fillOverride?'img':'group'}" aria-label="${opts.fillOverride?'Election results map':'Electoral map'}">` +
             `<style>` +
             `.state-path:hover { filter: brightness(1.3); }` +
             `.map-side-chip:hover rect { filter: brightness(1.3); }` +
@@ -1540,21 +1675,21 @@ window.GameUI = {
         return colors[colorClass] || '#8855aa';
     },
 
-    buildFallbackMap(gs) {
+    buildFallbackMap(gs,polling) {
         // Fallback to circle-based map if SVG paths aren't loaded
         let statesHTML = '';
         for (const st of window.StateData) {
-            const poll = window.GameEngine.getObservedPolling()[st.id];
+            const poll = polling[st.id];
             if (!poll) continue;
             const margin = poll.player - poll.opponent;
             const colorClass = this.getStateColorClass(margin, st.isBattleground);
             const size = Math.max(18, Math.min(42, 12 + st.electoralVotes * 0.9));
-            statesHTML += `<div class="map-state ${colorClass} ${st.isBattleground ? 'battleground' : ''}"
+            statesHTML += `<button type="button" class="map-state ${colorClass} ${st.isBattleground ? 'battleground' : ''}"
                 style="left:${st.cx}%;top:${st.cy}%;width:${size}px;height:${size}px;margin-left:${-size/2}px;margin-top:${-size/2}px;"
                 onclick="GameUI.handleStateClick('${st.id}')"
-                title="${st.name}: ${Math.round(poll.player)}% - ${Math.round(poll.opponent)}%">
+                aria-label="${st.name}: ${Math.round(poll.player)}% - ${Math.round(poll.opponent)}%">
                 ${st.id}
-            </div>`;
+            </button>`;
         }
         return statesHTML;
     },
@@ -1591,14 +1726,25 @@ window.GameUI = {
         return gs && gs.playerParty === 'republican' ? 'var(--dem-blue-light)' : 'var(--rep-red-light)';
     },
 
-    handleStateClick(stateId) {
+    openCampaignState(stateId) {
+        if (this.isMobile) this.switchMobileTab('map');
+        else this.switchTab('map');
+        this.handleStateClick(stateId);
+    },
+
+    handleStateClick(stateId, focus=true, polling=window.GameEngine.getObservedPolling()) {
         const st = window.StateData.find(s => s.id === stateId);
         const gs = window.GameEngine.state;
-        const poll = window.GameEngine.getObservedPolling()[stateId];
+        const poll = polling[stateId];
         if (!st || !poll) return;
 
         const area = document.getElementById('state-detail-area');
         if (!area) return; // map rendered outside the war room (e.g. election night)
+        this.selectedMapState = stateId;
+        const selector = document.getElementById('state-browse');
+        if (selector) selector.value = stateId;
+        document.querySelectorAll('#center-tab-content [data-state][aria-pressed]').forEach(node =>
+            node.setAttribute('aria-pressed', String(node.dataset.state === stateId)));
         const playerPct = Math.round(poll.player * 10) / 10;
         const oppPct = Math.round(poll.opponent * 10) / 10;
         const pName = gs.playerCandidate.name.split(' ').pop();
@@ -1696,6 +1842,10 @@ window.GameUI = {
                     <button class="btn btn-sm" onclick="GameUI.quickAd('${stateId}')">Buy Ads ($100K–$5M)</button>
                 </div>
             </div>`;
+        if (focus) {
+            area.focus({ preventScroll:true });
+            area.scrollIntoView({ block:'nearest',behavior:'instant' });
+        }
     },
 
     formatIssue(key) {
@@ -1733,7 +1883,8 @@ window.GameUI = {
             return;
         }
 
-        container.innerHTML = this.weeklyEvents.map(evt => `
+        const optional = this.weeklyEvents.filter(event => !event.isAccountability).length;
+        container.innerHTML = (optional ? `<p><button type="button" class="btn btn-sm" onclick="GameUI.dismissOptionalCampaignEvents()">Dismiss ${optional} optional ${optional === 1 ? 'event' : 'events'}</button></p>` : '') + this.weeklyEvents.map(evt => `
             <div class="event-card ${evt.isBreakingNews ? 'breaking' : ''}">
                 <div class="event-category">${evt.category.replace('_', ' ')}</div>
                 <div class="event-title">${evt.title}</div>
@@ -1752,7 +1903,7 @@ window.GameUI = {
 
     handleEventChoice(eventId, choiceIdx) {
         const evt = this.weeklyEvents.find(e => e.id === eventId);
-        if (!evt) return;
+        if (!evt?.choices[choiceIdx]) return;
 
         window.GameEngine.applyEventChoice(eventId, choiceIdx, this.weeklyEvents);
         const choice = evt.choices[choiceIdx];
@@ -1764,6 +1915,15 @@ window.GameUI = {
         this.weeklyEvents = this.weeklyEvents.filter(e => e.id !== eventId);
         this.renderCenterContent();
         this.updateTopBar();
+        this.autoSave();
+    },
+
+    dismissOptionalCampaignEvents() {
+        for (const event of this.weeklyEvents.filter(entry => !entry.isAccountability)) {
+            window.CareerSystem.record('campaign_event_dismissed', { eventId: event.id });
+        }
+        this.weeklyEvents = this.weeklyEvents.filter(event => event.isAccountability);
+        this.renderCenterContent();
         this.autoSave();
     },
 
@@ -1841,20 +2001,21 @@ window.GameUI = {
     renderIntelPanel() {
         const panel = document.getElementById('game-right-panel');
         const gs = window.GameEngine.state;
+        const polling = window.GameEngine.getObservedPolling();
 
         // Battleground polling cards
-        const battlegrounds = window.StateData.filter(s => s.isBattleground)
+        const battlegrounds = window.StateData.filter(state => state.isBattleground && polling[state.id])
             .sort((a, b) => {
-                const pa = window.CampaignDepth ? window.CampaignDepth.getPoll(a.id) : window.GameEngine.getObservedPolling()[a.id];
-                const pb = window.CampaignDepth ? window.CampaignDepth.getPoll(b.id) : window.GameEngine.getObservedPolling()[b.id];
-                return Math.abs((pa ? (pa.margin !== undefined ? pa.margin : pa.player - pa.opponent) : 0)) - Math.abs((pb ? (pb.margin !== undefined ? pb.margin : pb.player - pb.opponent) : 0));
+                const pa = polling[a.id];
+                const pb = polling[b.id];
+                return Math.abs(pa.player-pa.opponent) - Math.abs(pb.player-pb.opponent);
             });
 
         const pollsters = window.GameConstants.POLLSTERS;
         const isPlayerRep = gs.playerParty === 'republican';
 
-        let pollCardsHTML = battlegrounds.slice(0, 8).map((st, stIdx) => {
-            const poll = window.GameEngine.getObservedPolling()[st.id];
+        const pollCardsHTML = battlegrounds.slice(0, 8).map((st, stIdx) => {
+            const poll = polling[st.id];
             if (!poll) return '';
             const published = window.CampaignDepth ? window.CampaignDepth.getPoll(st.id) : null;
             const shownPlayer = published ? published.player : poll.player;
@@ -1905,23 +2066,23 @@ window.GameUI = {
                 ? `<span class="early-vote-chip">🗳️ ${Math.round(ev.pctBanked)}% BANKED</span>` : '';
 
             return `
-                <div class="poll-card ${tooClose ? 'too-close' : ''}" onclick="GameUI.handleStateClick('${st.id}');GameUI.switchTab('map');">
-                    <div class="poll-card-header">
+                <button type="button" class="poll-card map-list-card ${tooClose ? 'too-close' : ''}" aria-label="Open ${st.name} dossier" onclick="GameUI.openCampaignState('${st.id}')">
+                    <span class="poll-card-header">
                         <span class="poll-card-state">${st.id} <span class="poll-card-state-name">${st.name}</span> ${trendIcon}</span>
                         <span class="poll-card-ev">${st.electoralVotes} EV</span>
-                    </div>
-                    <div class="poll-mini-bar">
-                        <div class="poll-mini-${this.getPlayerColorClass()}" style="width:${pPct}%"></div>
-                        <div class="poll-mini-${this.getOpponentColorClass()}" style="width:${oPct}%"></div>
-                    </div>
-                    <div class="poll-card-numbers">
+                    </span>
+                    <span class="poll-mini-bar" aria-hidden="true">
+                        <span class="poll-mini-${this.getPlayerColorClass()}" style="width:${pPct}%"></span>
+                        <span class="poll-mini-${this.getOpponentColorClass()}" style="width:${oPct}%"></span>
+                    </span>
+                    <span class="poll-card-numbers">
                         <span class="text-${this.getPlayerColorClass()}">${Math.round(shownPlayer * 10) / 10}%</span>
                         <span class="poll-avg-label">${tooClose ? 'TOO CLOSE TO CALL' : `AVG ${avgMargin >= 0 ? '+' : ''}${avgMargin.toFixed(1)} ±${moe.toFixed(1)}`}</span>
                         <span class="text-${this.getOpponentColorClass()}">${Math.round(shownOpponent * 10) / 10}%</span>
-                    </div>
+                    </span>
                     ${sparkHTML}
-                    <div class="poll-pollster-line">${pollsterLine} ${evChip}</div>
-                </div>`;
+                    <span class="poll-pollster-line">${pollsterLine} ${evChip}</span>
+                </button>`;
         }).join('');
 
         // Recent news
@@ -2007,7 +2168,7 @@ window.GameUI = {
         if (!p || gs.phase !== 'primary') return '';
         const cfg = window.GameConstants.PRIMARY;
         const pLast = gs.playerCandidate.name.split(' ').pop();
-        const nextContest = window.GameConstants.PRIMARY_CALENDAR.find(ct => ct.week >= gs.week);
+        const nextContest = window.GameEngine.upcomingPrimaryContest();
         const allocated = p.playerDelegates + p.rivals.reduce((a, r) => a + r.delegates, 0);
         const clinchPct = (cfg.DELEGATES_TO_CLINCH / cfg.TOTAL_DELEGATES) * 100;
 
@@ -2036,7 +2197,10 @@ window.GameUI = {
                         </div>`).join('')}
                 </div>
                 ${nextContest && !p.decided ? `
-                <div class="next-contest">NEXT: <strong>${nextContest.name.toUpperCase()}</strong> — Week ${nextContest.week} · ${nextContest.delegates} delegates</div>` : ''}
+                <div class="next-contest">NEXT: <strong>${nextContest.name.toUpperCase()}</strong> — Week ${nextContest.week} · ${nextContest.delegates} delegates
+                    <p>Visits, ads, and local organizers improve your showing in these contests.</p>
+                    ${nextContest.states.slice(0, 5).map(id => `<button type="button" class="btn btn-sm" onclick="GameUI.handleStateClick('${id}')">${window.StateData.find(state => state.id === id).name} · outreach ${window.GameEngine.primaryStateContact(id).toFixed(1)}</button>`).join('')}
+                </div>` : ''}
             </div>`;
     },
 
@@ -2059,7 +2223,7 @@ window.GameUI = {
                 <div class="playbook-targets">
                     ${pb.targets.map(id => {
                         const st = window.StateData.find(s => s.id === id);
-                        return st ? `<span class="playbook-target" onclick="GameUI.handleStateClick('${id}');GameUI.switchTab('map');">⊕ ${st.name}</span>` : '';
+                        return st ? `<button type="button" class="playbook-target" onclick="GameUI.openCampaignState('${id}')">⊕ ${st.name}</button>` : '';
                     }).join('')}
                 </div>
             </div>`;
@@ -2102,14 +2266,23 @@ window.GameUI = {
             if(this._interviewQ<gs.interviews.active.questions.length) this.renderInterviewQuestion(); else this.finishInterview();
             return;
         }
+        if (this.weeklyEvents.length) {
+            this.activeTab = 'events';
+            if (this.isMobile) this.switchMobileTab('events');
+            this.renderGameScreen();
+            this.showToast(this.weeklyEvents.some(event => event.isAccountability)
+                ? 'Answer your outstanding record questions.'
+                : 'Resolve or dismiss the remaining events.', 'info');
+            return;
+        }
         if (gs.concurrentCampaign && gs.countryMonthDue) {
             this.openGoverning();
             this.showToast('Resolve the monthly governing brief before another campaign week.','info');
             return;
         }
-        if(this.weeklyEvents.some(e=>e.isAccountability)) {
-            this.activeTab='events';if(this.isMobile) this.switchMobileTab('events');
-            this.renderGameScreen();this.showToast('Answer the outstanding record questions before advancing.','info');return;
+        if (gs.week > gs.totalWeeks) {
+            this.startElectionNight();
+            return;
         }
         const narrative=window.NarrativeDirector?.next(gs);
         if(narrative && narrative.phase!=='presidency') {this.showNarrative(narrative);return;}
@@ -2128,7 +2301,7 @@ window.GameUI = {
 
         // Process the week
         const result = window.GameEngine.processWeek({
-            strategy: this.currentStrategy,
+            strategy: gs.campaignPosture || 'positive',
             eventChoices: this.pendingEventChoices,
         });
 
@@ -2152,7 +2325,17 @@ window.GameUI = {
 
         // The rest of the week's flow, run either directly or after an
         // assassination-attempt interstitial resolves
-        const continueWeek = () => {
+        const continueWeek = () => this.finishProcessedWeek(result);
+
+        if (result.assassinationEvent) {
+            this.showAssassinationAttempt(result.assassinationEvent, continueWeek);
+            return;
+        }
+        continueWeek();
+    },
+
+    finishProcessedWeek(result) {
+            const gs = window.GameEngine.state;
             this._pendingWeek=null;
             // Losing the nomination ends the run before any general election
             if (result.gameOver === 'lostNomination') {
@@ -2174,12 +2357,13 @@ window.GameUI = {
             }
 
             // Check for game over (normal end of race)
-            if (result.gameOver) {
+            if (result.gameOver && !this.weeklyEvents.length && !gs.countryMonthDue) {
                 this.startElectionNight();
                 return;
             }
 
             // Show events if any
+            this.showScreen('game');
             if (this.weeklyEvents.length > 0) {
                 this.activeTab = 'events';
                 if (this.isMobile) this.switchMobileTab('events');
@@ -2190,26 +2374,11 @@ window.GameUI = {
 
             // Refresh everything
             this.renderGameScreen();
-        };
-
-        // Security incident takes over the screen before anything else
-        if (result.assassinationEvent) {
-            this.showAssassinationAttempt(result.assassinationEvent, continueWeek);
-            return;
-        }
-
-        continueWeek();
+            this.autoSave();
     },
 
     resumeProcessedWeek(result) {
-        this._pendingWeek=null;
-        const resume=()=>{
-            if(result.gameOver==='lostNomination') this.showPrimaryDefeat();
-            else if(result.isDebateWeek) this.startDebate();
-            else if(result.gameOver) this.startElectionNight();
-            else {this.showScreen('game');this.activeTab=this.weeklyEvents.length?'events':'map';this.renderGameScreen();}
-            this.autoSave();
-        };
+        const resume=()=>this.finishProcessedWeek(result);
         if(result.assassinationEvent) this.showAssassinationAttempt(result.assassinationEvent,resume);
         else resume();
     },
@@ -2457,7 +2626,7 @@ window.GameUI = {
         }
         const result = window.GameEngine.applyActivityEffects(activity);
         if (!result.ok) { this.showToast(result.reason, 'error'); return; }
-        const labels = { rally: 'Rally', townhall: 'Town Hall', podcast: 'Podcast', interview: 'Interview', fundraisingBlitz: 'Fundraising Blitz', debatePrep: 'Debate Prep', surrogateDeployment: 'Surrogate Deployment', oppoResearch: 'Oppo Research', fieldOffice: 'Field Office', gotv: 'GOTV Push' };
+        const labels = { rally: 'Rally', townhall: 'Town Hall', podcast: 'Podcast', interview: 'Interview', fundraisingBlitz: 'Fundraising Blitz', debatePrep: 'Debate Prep', surrogateDeployment: 'Surrogate Deployment', oppoResearch: 'Oppo Research', fieldOffice: 'Field Training', gotv: 'GOTV Push' };
         const msg = result.cashRaised ? `${labels[activity]}! Raised $${this.formatMoney(result.cashRaised)}` :
             result.gotvStates ? `GOTV Push! Banking early votes in ${result.gotvStates}` : `${labels[activity]} complete!`;
         this.showToast(msg, 'success');
@@ -2469,50 +2638,63 @@ window.GameUI = {
     // ═══════════════════════════════════════════════
     // MODALS
     // ═══════════════════════════════════════════════
-    showModal(title, contentHtml) {
-        this._modalReturnFocus=document.activeElement;
+    showModal(title, contentHtml, { required = false } = {}) {
+        const overlay = document.getElementById('modal-overlay');
+        if (overlay.classList.contains('hidden')) this._modalReturnFocus = document.activeElement;
+        this._modalRequired = required;
         document.getElementById('modal-title').textContent = title;
         document.getElementById('modal-body').innerHTML = contentHtml;
-        document.getElementById('modal-overlay').classList.remove('hidden');
+        overlay.classList.remove('hidden');
         const modal=document.getElementById('modal-content');
+        modal.querySelector('.modal-close').classList.toggle('hidden', required);
+        const controls = () => [...modal.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], summary, [tabindex="0"]')]
+            .filter(element => element.offsetParent !== null && !element.matches(':disabled'));
         modal.onkeydown=event=>{
             if (event.key==='Escape') { event.preventDefault(); this.closeModal(); }
             if (event.key==='Tab') {
-                const nodes=[...modal.querySelectorAll('button:not([disabled]),input,select,a[href],[tabindex="0"]')].filter(el=>el.offsetParent!==null);
+                const nodes = controls();
                 const first=nodes[0], last=nodes[nodes.length-1];
                 if (event.shiftKey && document.activeElement===first) {event.preventDefault(); last?.focus();}
                 else if (!event.shiftKey && document.activeElement===last) {event.preventDefault(); first?.focus();}
             }
         };
-        (modal.querySelector('button,input,select') || modal).focus();
+        (controls()[0] || modal).focus({ preventScroll: true });
+        document.getElementById('app').inert = true;
+        document.getElementById('mobile-nav').inert = true;
     },
 
-    closeModal(event) {
+    closeModal(event, resolved = false) {
+        if (this._modalRequired && !resolved) return;
         if (event && event.target !== document.getElementById('modal-overlay')) return;
         document.getElementById('modal-overlay').classList.add('hidden');
+        document.getElementById('app').inert = false;
+        document.getElementById('mobile-nav').inert = false;
+        this._modalRequired = false;
         this.stopBuilderPreview();
-        this._modalReturnFocus?.focus?.();
+        if (this._modalReturnFocus?.isConnected) this._modalReturnFocus.focus({ preventScroll: true });
     },
 
     showVisitModal() {
-        const states = window.StateData.filter(s => s.isBattleground)
+        const contest = window.GameEngine.upcomingPrimaryContest();
+        const due = new Set(contest?.states || []);
+        const observed = window.GameEngine.getObservedPolling();
+        const states = window.StateData.filter(s => s.isBattleground || due.has(s.id))
             .sort((a, b) => {
-                const pa = window.GameEngine.getObservedPolling()[a.id];
-                const pb = window.GameEngine.getObservedPolling()[b.id];
-                return Math.abs(pa.player - pa.opponent) - Math.abs(pb.player - pb.opponent);
+                return Number(due.has(b.id)) - Number(due.has(a.id))
+                    || Math.abs(observed[a.id].player - observed[a.id].opponent) - Math.abs(observed[b.id].player - observed[b.id].opponent);
             });
 
         const html = `
-            <p class="text-muted mb-1">Choose a state to visit. Closest races listed first. Cost: $80K per visit.</p>
+            <p class="text-muted mb-1">Choose a state to visit. ${contest ? `Upcoming ${contest.name} states are listed first.` : 'Closest races are listed first.'} Cost: $80K and one action.</p>
             <div style="display:grid;gap:8px;max-height:400px;overflow-y:auto;">
                 ${states.map(st => {
-                    const poll = window.GameEngine.getObservedPolling()[st.id];
+                    const poll = observed[st.id];
                     const margin = (poll.player - poll.opponent).toFixed(1);
                     const sign = margin > 0 ? '+' : '';
                     return `<button class="btn action-btn" onclick="GameUI.quickVisit('${st.id}');GameUI.closeModal();">
                         <span>${st.name}</span>
-                        <span class="text-muted">${st.electoralVotes} EV</span>
-                        <span style="color:${margin > 0 ? 'var(--accent-green)' : 'var(--accent-red)'}">${sign}${margin}</span>
+                        <span class="text-muted">${due.has(st.id) ? 'Primary contest' : st.electoralVotes + ' EV'}</span>
+                        <span style="color:${margin > 0 ? 'var(--accent-green)' : 'var(--accent-red)'}">${due.has(st.id) ? `Outreach ${window.GameEngine.primaryStateContact(st.id).toFixed(1)}` : sign + margin}</span>
                     </button>`;
                 }).join('')}
             </div>`;
@@ -2521,95 +2703,130 @@ window.GameUI = {
 
     showAdBuyModal(preselectedState) {
         const gs = window.GameEngine.state;
-        const recommendations = window.GameEngine.getAdTargetRecommendations('digital');
-        const states = recommendations.map(x => x.state);
-        const selectedState = preselectedState || (states[0] && states[0].id);
-
-        const html = `
-            <p class="text-muted mb-1">Build a targeted media buy. Bigger budgets increase reach with diminishing returns; market costs still matter.</p>
-            <div class="mb-2">
-                <label for="ad-state" style="font-size:0.85rem;color:var(--text-secondary);">Target State</label>
-                <select id="ad-state" onchange="GameUI.updateAdEstimate()" style="width:100%;padding:8px;background:var(--bg-card);color:var(--text-primary);border:1px solid var(--border-color);border-radius:var(--radius-sm);margin-top:4px;">
-                    ${states.map((st, i) => `<option value="${st.id}" ${selectedState === st.id ? 'selected' : ''}>${i < 3 ? `★ ${i + 1} · ` : ''}${st.name} (${st.electoralVotes} EV, ${st.adCostMultiplier}x cost)</option>`).join('')}
-                </select>
-            </div>
-            <div class="mb-2">
-                <label style="font-size:0.85rem;color:var(--text-secondary);">Ad Type</label>
-                <div class="btn-group mt-1">
-                    <button class="btn btn-sm" id="ad-tv" onclick="GameUI._selectAdType('tv')">📺 TV · broad persuasion</button>
-                    <button class="btn btn-sm selected" id="ad-digital" onclick="GameUI._selectAdType('digital')">💻 Digital · targeted reach</button>
-                </div>
-            </div>
-            <div class="mb-2">
-                <label style="font-size:0.85rem;color:var(--text-secondary);">Budget: <span id="ad-budget-display">$250K</span></label>
-                <input aria-label="Ad budget" type="range" class="spending-slider" id="ad-budget" min="50000" max="5000000" step="50000" value="250000"
-                    oninput="document.getElementById('ad-budget-display').textContent='$'+GameUI.formatMoney(this.value);GameUI.updateAdEstimate()">
-                <div class="ad-buy-scale"><span>$100K test</span><span>$1M major buy</span><span>$5M saturation</span></div>
-            </div>
-            <div class="mb-2">
-                <label style="font-size:0.85rem;color:var(--text-secondary);">Tone</label>
-                <div class="btn-group mt-1">
-                    <button class="btn btn-sm selected" id="tone-positive" onclick="GameUI._selectToneBtn('positive')">☀️ Positive</button>
-                    <button class="btn btn-sm" id="tone-contrast" onclick="GameUI._selectToneBtn('contrast')">⚖️ Contrast</button>
-                    <button class="btn btn-sm" id="tone-negative" onclick="GameUI._selectToneBtn('negative')">🔥 Negative</button>
-                </div>
-            </div>
-            <div class="ad-impact-preview" id="ad-impact-preview"></div>
-            <div class="text-muted" style="font-size:0.8rem;margin-bottom:12px;">Cash available: $${this.formatMoney(gs.finances.cashOnHand)}</div>
-            <button class="btn btn-primary w-full" onclick="GameUI.executeAdBuy()">LAUNCH AD CAMPAIGN</button>`;
-
-        this.showModal('Run Ads', html);
+        const ranked = window.GameEngine.getAdTargetRecommendations('digital').map(item => item.state);
+        const rankedIds = new Set(ranked.map(state => state.id));
+        const states = [...ranked, ...window.StateData.filter(state => !rankedIds.has(state.id))];
+        const selectedState = preselectedState || states[0]?.id;
+        this._adRequestId = window.SaveStore.careerId();
         this._adTone = 'positive';
         this._adType = 'digital';
+        const html = `
+            <form class="ad-planner" onsubmit="event.preventDefault();GameUI.executeAdBuy()">
+                <div class="ad-inputs">
+                    <label class="ad-field">Target state
+                        <select id="ad-state" onchange="GameUI.updateAdEstimate()">
+                            ${states.map((st,i) => `<option value="${st.id}" ${selectedState === st.id ? 'selected' : ''}>${i < 3 && i < ranked.length ? '★ ' : ''}${st.name} (${st.electoralVotes} EV)</option>`).join('')}
+                        </select>
+                    </label>
+                    <fieldset class="ad-field">
+                        <legend>Channel</legend>
+                        <div class="ad-option-row">
+                            <button type="button" class="btn btn-sm" id="ad-tv" aria-pressed="false" aria-label="📺 TV · broad persuasion" onclick="GameUI._selectAdType('tv')">📺 TV<span class="ad-channel-description"> · broad persuasion</span></button>
+                            <button type="button" class="btn btn-sm selected" id="ad-digital" aria-pressed="true" aria-label="💻 Digital · targeted reach" onclick="GameUI._selectAdType('digital')">💻 Digital<span class="ad-channel-description"> · targeted reach</span></button>
+                        </div>
+                    </fieldset>
+                    <fieldset class="ad-field">
+                        <legend>Tone</legend>
+                        <div class="ad-option-row">
+                            <button type="button" class="btn btn-sm selected" id="tone-positive" aria-pressed="true" onclick="GameUI._selectToneBtn('positive')">☀️ Positive</button>
+                            <button type="button" class="btn btn-sm" id="tone-contrast" aria-pressed="false" onclick="GameUI._selectToneBtn('contrast')">⚖️ Contrast</button>
+                            <button type="button" class="btn btn-sm" id="tone-negative" aria-pressed="false" onclick="GameUI._selectToneBtn('negative')">🔥 Negative</button>
+                        </div>
+                    </fieldset>
+                    <fieldset class="ad-field ad-budget-field">
+                        <legend>Budget</legend>
+                        <div class="ad-budget-control">
+                            <input aria-label="Ad budget" type="range" class="spending-slider" id="ad-budget" min="50000" max="5000000" step="50000" value="250000" oninput="GameUI.syncAdBudget(this)">
+                            <label><span aria-hidden="true">$</span><input aria-label="Exact ad budget in dollars" type="number" id="ad-budget-entry" min="50000" max="5000000" step="50000" inputmode="numeric" value="250000" required oninput="GameUI.syncAdBudget(this)"></label>
+                        </div>
+                        <div class="ad-buy-scale"><span>$50K minimum</span><span>$50K steps</span><span>$5M per order</span></div>
+                    </fieldset>
+                </div>
+                <div class="ad-commit">
+                    <div class="ad-impact-preview" id="ad-impact-preview" role="status"></div>
+                    <div class="ad-purchase-row">
+                        <div class="ad-cash"><span>Available</span> <strong>$${this.formatMoney(gs.finances.cashOnHand)}</strong></div>
+                        <button class="btn btn-primary" id="ad-purchase" type="submit">LAUNCH AD CAMPAIGN</button>
+                    </div>
+                </div>
+            </form>`;
+        this.showModal('Run Ads', html);
+        this.updateAdEstimate();
+    },
+
+    syncAdBudget(source) {
+        const slider = document.getElementById('ad-budget');
+        const exact = document.getElementById('ad-budget-entry');
+        if (source === slider) exact.value = slider.value;
+        else if (exact.checkValidity()) slider.value = exact.value;
         this.updateAdEstimate();
     },
 
     _selectAdType(type) {
         this._adType = type;
-        ['tv', 'digital'].forEach(t => {
-            const el = document.getElementById('ad-' + t);
-            if (el) el.classList.toggle('selected', t === type);
-        });
-        this.updateAdEstimate();
-    },
-
-    updateAdEstimate() {
-        const stateEl = document.getElementById('ad-state');
-        const budgetEl = document.getElementById('ad-budget');
-        const out = document.getElementById('ad-impact-preview');
-        if (!stateEl || !budgetEl || !out) return;
-        const st = window.StateData.find(s => s.id === stateEl.value);
-        const recommendation = window.GameEngine.getAdTargetRecommendations(this._adType).find(x => x.state.id === stateEl.value);
-        const amount = Number(budgetEl.value);
-        const quote = window.GameCommands.preview('ad', {stateId:stateEl.value, channel:this._adType, tone:this._adTone, amount});
-        if (!quote.ok) { out.textContent = quote.reason; return; }
-        const impact = quote.impact;
-        out.innerHTML = `<strong>ESTIMATED PERSUASION: ${impact.toFixed(1)} pts</strong><span>${recommendation ? `Strategy desk: ${recommendation.reason}. $${this.formatMoney(recommendation.saturation)} already spent here. ` : ''}${this._adType === 'tv' ? 'TV also improves national media strength.' : 'Digital also improves online influence.'} Actual movement depends on tone and market saturation.</span>`;
+        this.updateAdOptionGroup('ad', ['tv','digital'], type);
     },
 
     _selectToneBtn(tone) {
         this._adTone = tone;
-        ['positive', 'contrast', 'negative'].forEach(t => {
-            const el = document.getElementById('tone-' + t);
-            if (el) el.classList.toggle('selected', t === tone);
-        });
+        this.updateAdOptionGroup('tone', ['positive','contrast','negative'], tone);
+    },
+
+    updateAdOptionGroup(prefix, options, selected) {
+        for (const option of options) {
+            const button = document.getElementById(`${prefix}-${option}`);
+            if (!button) continue;
+            button.classList.toggle('selected', option === selected);
+            button.setAttribute('aria-pressed', String(option === selected));
+        }
+        this.updateAdEstimate();
+    },
+
+    updateAdEstimate() {
+        const state = document.getElementById('ad-state');
+        const budget = document.getElementById('ad-budget-entry');
+        const out = document.getElementById('ad-impact-preview');
+        const purchase = document.getElementById('ad-purchase');
+        if (!state || !budget || !out || !purchase) return;
+        const quote = budget.checkValidity() ? window.GameCommands.preview('ad', {
+            stateId:state.value, channel:this._adType, tone:this._adTone, amount:budget.valueAsNumber,
+        }) : { ok:false, reason:'Enter a budget between $50K and $5M in $50K steps.' };
+        purchase.disabled = !quote.ok;
+        out.classList.toggle('ad-quote-invalid', !quote.ok);
+        if (!quote.ok) {
+            out.textContent = quote.reason;
+            return;
+        }
+        const effects = {
+            positive: 'Builds your support.',
+            contrast: 'Raises your support and weakens your opponent. Adds some public anger.',
+            negative: 'Targets your opponent. Increases scandal exposure and public anger.',
+        };
+        const summary = document.createElement('strong');
+        const impact = `Est. you +${quote.playerImpact.toFixed(1)} pts${quote.opponentImpact ? ` · opponent ${quote.opponentImpact.toFixed(1)} pts` : ''}`;
+        summary.textContent = `$${this.formatMoney(quote.cost)} · ${impact}`;
+        const detail = document.createElement('span');
+        detail.textContent = effects[this._adTone];
+        out.replaceChildren(summary,detail);
     },
 
     executeAdBuy() {
+        const purchase = document.getElementById('ad-purchase');
+        if (!purchase || purchase.disabled) return;
         const stateId = document.getElementById('ad-state').value;
-        const budget = parseInt(document.getElementById('ad-budget').value);
-        const type = this._adType || 'digital';
-        const tone = this._adTone || 'positive';
-
-        if (budget > window.GameEngine.state.finances.cashOnHand) {
-            this.showToast('Not enough cash!', 'error');
+        const budget = document.getElementById('ad-budget-entry').valueAsNumber;
+        const type = this._adType;
+        const tone = this._adTone;
+        purchase.disabled = true;
+        const result = window.GameEngine.applyAdBuy(stateId,type,budget,tone,this._adRequestId);
+        if (!result.ok) {
+            this.updateAdEstimate();
+            this.showToast(result.reason,'error');
             return;
         }
-
-        const result = window.GameEngine.applyAdBuy(stateId, type, budget, tone);
-        if (!result.ok) { this.showToast(result.reason, 'error'); return; }
-        const st = window.StateData.find(s => s.id === stateId);
-        this.showToast(`$${this.formatMoney(budget)} ${type.toUpperCase()} buy launched in ${st ? st.name : stateId} · ${result.impact.toFixed(1)} impact`, 'success');
+        if (result.replayed) return;
+        const st = window.StateData.find(state => state.id === stateId);
+        this.showToast(`$${this.formatMoney(budget)} ${type.toUpperCase()} buy launched in ${st?.name || stateId}.`,'success');
         this.closeModal();
         this.updateTopBar();
         this.renderCenterContent();
@@ -2702,24 +2919,24 @@ window.GameUI = {
     toggleMapView() {
         this.mapViewMode = this.mapViewMode === 'map' ? 'list' : 'map';
         this.renderTabContent();
+        document.getElementById('state-view-toggle')?.focus({ preventScroll:true });
     },
 
     renderMapListView(container) {
-        const gs = window.GameEngine.state;
+        const polling = window.GameEngine.getObservedPolling();
         const states = window.StateData
-            .filter(s => s.isBattleground)
+            .filter(s => s.isBattleground && polling[s.id])
             .sort((a, b) => {
-                const pa = window.GameEngine.getObservedPolling()[a.id], pb = window.GameEngine.getObservedPolling()[b.id];
+                const pa = polling[a.id], pb = polling[b.id];
                 return Math.abs(pa.player - pa.opponent) - Math.abs(pb.player - pb.opponent);
             });
 
         container.innerHTML = `
-            <div class="flex justify-between items-center mb-1">
-                <h3 style="font-size:1rem;">Battleground States</h3>
-                <button class="btn btn-sm btn-ghost" onclick="GameUI.toggleMapView()">🗺️ Map View</button>
-            </div>
+            <h3 class="map-list-heading">Battleground states</h3>
+            ${this.renderStateBrowseControls('Map view')}
+            <div id="state-detail-area" class="state-detail-target" role="region" aria-label="State dossier" tabindex="-1"></div>
             ${states.map(st => {
-                const poll = window.GameEngine.getObservedPolling()[st.id];
+                const poll = polling[st.id];
                 if (!poll) return '';
                 const margin = (poll.player - poll.opponent).toFixed(1);
                 const pct = Math.round(poll.player);
@@ -2727,23 +2944,23 @@ window.GameUI = {
                 const trendIcon = poll.trend > 0.5 ? '▲' : poll.trend < -0.5 ? '▼' : '';
                 const trendClass = poll.trend > 0.5 ? 'text-green' : poll.trend < -0.5 ? 'text-red' : '';
                 return `
-                    <div class="poll-card" onclick="GameUI.handleStateClick('${st.id}')" style="cursor:pointer;">
-                        <div class="poll-card-header">
+                    <button type="button" class="poll-card map-list-card" data-state="${st.id}" aria-label="${st.name}: ${pct}% to ${opct}%" aria-pressed="${this.selectedMapState === st.id}" aria-controls="state-detail-area" onclick="GameUI.handleStateClick('${st.id}')">
+                        <span class="poll-card-header">
                             <span class="poll-card-state">${st.name} <span class="${trendClass}">${trendIcon}</span></span>
                             <span class="poll-card-ev">${st.electoralVotes} EV</span>
-                        </div>
-                        <div class="poll-mini-bar">
-                            <div class="poll-mini-${GameUI.getPlayerColorClass()}" style="width:${pct / (pct + opct) * 100}%"></div>
-                            <div class="poll-mini-${GameUI.getOpponentColorClass()}" style="width:${opct / (pct + opct) * 100}%"></div>
-                        </div>
-                        <div class="poll-card-numbers">
+                        </span>
+                        <span class="poll-mini-bar" aria-hidden="true">
+                            <span class="poll-mini-${this.getPlayerColorClass()}" style="width:${pct / Math.max(1,pct + opct) * 100}%"></span>
+                            <span class="poll-mini-${this.getOpponentColorClass()}" style="width:${opct / Math.max(1,pct + opct) * 100}%"></span>
+                        </span>
+                        <span class="poll-card-numbers">
                             <span class="text-${GameUI.getPlayerColorClass()}">${pct}%</span>
                             <span style="color:${margin > 0 ? 'var(--accent-green)' : 'var(--accent-red)'};font-weight:700;">${margin > 0 ? '+' : ''}${margin}</span>
                             <span class="text-${GameUI.getOpponentColorClass()}">${opct}%</span>
-                        </div>
-                    </div>`;
-            }).join('')}
-            <div id="state-detail-area"></div>`;
+                        </span>
+                    </button>`;
+            }).join('')}`;
+        if (this.selectedMapState) this.handleStateClick(this.selectedMapState,false,polling);
     },
 
     // ═══════════════════════════════════════════════
@@ -2776,7 +2993,8 @@ window.GameUI = {
             playerScores: zeroScores(),
             opponentScores: zeroScores(),
             questionWins: { player: 0, opponent: 0, tie: 0 },
-            moderator: DC.moderators[Math.floor(window.GameEngine.random() * DC.moderators.length)],
+            moderator: DC.moderators[Math.floor(window.GameEngine.random('presentation') * DC.moderators.length)],
+            introduction: DC.moderatorIntros[Math.floor(window.GameEngine.random('presentation') * DC.moderatorIntros.length)],
             opponentStrategy,
             debateNumber: gs.debatesCompleted + 1,
             advanceTimer: null,
@@ -2792,7 +3010,7 @@ window.GameUI = {
         this.autoSave();
         const beginDebate = () => {
             this.renderDebateStage();
-            this.appendTranscript('moderator', DC.moderatorIntros[Math.floor(window.GameEngine.random() * DC.moderatorIntros.length)]);
+            this.appendTranscript('moderator', this.debateCtx.introduction);
             setTimeout(() => this.renderDebateExchange(), 700);
         };
 
@@ -2842,11 +3060,14 @@ window.GameUI = {
                     </div>
                 </div>
                 <div class="debate-chyron" id="debate-chyron"></div>
+                <div class="debate-choice-area" id="debate-choice-area"></div>
                 <div class="debate-meter-row" id="debate-meter-row">
                     <span class="meter-tally" id="debate-tally">DEBATE SCORE — ${pLast.toUpperCase()} 0 · 0 ${oLast.toUpperCase()}</span>
                 </div>
-                <div class="debate-transcript" id="debate-transcript"></div>
-                <div class="debate-choice-area" id="debate-choice-area"></div>
+                <details class="broadcast-transcript" id="debate-transcript-panel">
+                    <summary>Broadcast transcript</summary>
+                    <div class="debate-transcript" id="debate-transcript" role="log" aria-label="Debate transcript" aria-live="off"></div>
+                </details>
             </div>`;
     },
 
@@ -2902,16 +3123,20 @@ window.GameUI = {
         this.appendTranscript('moderator', `"${q.question}"`);
 
         const choiceArea = document.getElementById('debate-choice-area');
+        document.getElementById('debate-transcript-panel').open = false;
         choiceArea.innerHTML = `
-            <div class="choice-prompt">YOUR RESPONSE:</div>
-            <div class="debate-responses">
+            <h2 class="debate-question-prompt" id="debate-question-prompt" tabindex="-1">${this.escapeHtml(q.question)}</h2>
+            <div class="debate-responses" role="group" aria-labelledby="debate-question-prompt">
                 ${q.responses.map((r, i) => `
-                    <button class="debate-response debate-response-card" onclick="GameUI.handleDebateResponse(${i})">
-                        <div class="debate-response-copy">${r.text}</div>
-                        <span class="choice-risk risk-${r.riskLevel}" style="display:inline-block;margin-top:8px;">${r.riskLevel}</span>
+                    <button type="button" class="debate-response debate-response-card" onclick="GameUI.handleDebateResponse(${i})">
+                        <span class="debate-response-copy">${this.escapeHtml(r.text)}</span>
+                        <span class="choice-risk risk-${r.riskLevel}">${r.riskLevel}</span>
                     </button>
                 `).join('')}
             </div>`;
+        const prompt = document.getElementById('debate-question-prompt');
+        prompt.focus({ preventScroll:true });
+        prompt.scrollIntoView({ block:'nearest', behavior:'instant' });
     },
 
     handleDebateResponse(responseIdx) {
@@ -2924,8 +3149,12 @@ window.GameUI = {
     renderAnsweredDebateQuestion() {
         const ctx=this.debateCtx, answer=ctx.lastAnswer, q=ctx.questions[ctx.idx];
         if (!answer) { this.nextDebateQuestion(); return; } // one-time legacy checkpoint
+        const transcript = document.getElementById('debate-transcript-panel');
+        transcript.open = true;
+        const transcriptLog = document.getElementById('debate-transcript');
+        if (!transcriptLog.lastElementChild?.classList.contains('moderator')) this.appendTranscript('moderator', q.question);
         const response=q.responses[answer.index];
-        this.appendTranscript('player',response.text,[answer.consistency,answer.verdict?`LIVE FACT CHECK — ${answer.verdict}: ${q.factCheck}`:''].filter(Boolean).join(' '));
+        this.appendTranscript('player',response.text,[answer.consistency,answer.preparation,answer.verdict?`LIVE FACT CHECK — ${answer.verdict}: ${q.factCheck}`:''].filter(Boolean).join(' '));
         this.appendTranscript('opponent',answer.opponentText);
         this.showQuestionVerdict(answer.playerScore,answer.opponentScore);
     },
@@ -2962,7 +3191,8 @@ window.GameUI = {
 
         // Continue button + auto-advance
         const choiceArea = document.getElementById('debate-choice-area');
-        choiceArea.innerHTML = `<button class="btn btn-primary" id="debate-continue-btn" onclick="GameUI.nextDebateQuestion()">${ctx.idx + 1 >= ctx.questions.length ? 'CLOSING — GO TO COVERAGE' : 'NEXT QUESTION'} →</button>`;
+        choiceArea.innerHTML = `<div class="debate-answer-result"><h2 class="debate-question-prompt">${this.escapeHtml(ctx.questions[ctx.idx].question)}</h2><p>${this.escapeHtml(reaction)}</p><button class="btn btn-primary" id="debate-continue-btn" onclick="GameUI.nextDebateQuestion()">${ctx.idx + 1 >= ctx.questions.length ? 'CLOSING — GO TO COVERAGE' : 'NEXT QUESTION'} →</button></div>`;
+        document.getElementById('debate-continue-btn').focus({ preventScroll:true });
         // The player controls reading pace; focus and checkpoints stay stable.
         this.autoSave();
     },
@@ -3001,13 +3231,17 @@ window.GameUI = {
         const pTotal = Object.values(ctx.playerScores).reduce((a, b) => a + b, 0);
         const oTotal = Object.values(ctx.opponentScores).reduce((a, b) => a + b, 0);
         const gap = pTotal - oTotal;
-        const snapPlayer = ctx.coverage?.snapPlayer ?? Math.max(32, Math.min(68, Math.round(50 + gap * 0.35 + (window.GameEngine.random() - 0.5) * 4)));
-        const snapOutlet = ctx.coverage?.snapOutlet || DC.snapPollOutlets[Math.floor(window.GameEngine.random() * DC.snapPollOutlets.length)];
+        const presentation = () => window.GameEngine.random('presentation');
+        const snapPlayer = ctx.coverage?.snapPlayer ?? Math.max(32, Math.min(68, Math.round(50 + gap * 0.35 + (presentation() - 0.5) * 4)));
+        const snapOutlet = ctx.coverage?.snapOutlet || DC.snapPollOutlets[Math.floor(presentation() * DC.snapPollOutlets.length)];
 
         const quotePool = winner === 'player' ? DC.punditQuotes.playerWin :
                           winner === 'opponent' ? DC.punditQuotes.opponentWin : DC.punditQuotes.tie;
-        const quotes = ctx.coverage?.quotes || [...quotePool].sort(() => window.GameEngine.random() - 0.5).slice(0, 2)
-            .map(qt => qt.replace(/{WINNER}/g, winnerName || pLast).replace(/{LOSER}/g, loserName || oLast));
+        const unusedQuotes = [...quotePool];
+        const quotes = ctx.coverage?.quotes || Array.from({ length: Math.min(2, unusedQuotes.length) }, () => {
+            const [quote] = unusedQuotes.splice(Math.floor(presentation() * unusedQuotes.length), 1);
+            return quote.replace(/{WINNER}/g, winnerName || pLast).replace(/{LOSER}/g, loserName || oLast);
+        });
         ctx.coverage={snapPlayer,snapOutlet,quotes};this.autoSave();
 
         const dims = ['policy', 'authenticity', 'viral', 'press', 'base', 'suburban', 'donors'];
@@ -3071,7 +3305,7 @@ window.GameUI = {
     startElectionNight() {
         this.showScreen('election-night');
         const nightData = window.GameEngine.generateElectionNight();
-        const gs = window.GameEngine.state;
+        this.autoSave();
 
         // Election night is a portrait-and-map 2D broadcast. No WebGL gate,
         // GPU scene, or separate recap handoff is required.
@@ -3103,7 +3337,7 @@ window.GameUI = {
             playerEV: 0, oppEV: 0,
             results, projected: false, timer: null,
             totalVotes: results.voteTotals.total,
-            calledCount: 0, totalCalls: calls.length,
+            reportedStates: [],
         };
 
         const uncalledFill = () => '#3a4560';
@@ -3167,16 +3401,14 @@ window.GameUI = {
             ctx.idx++;
         }
 
-        // Popular vote counter interpolates with counted share
-        const counted = Math.min(1, 0.05 + (ctx.calledCount / ctx.totalCalls) * 0.95);
-        const pv = ctx.results.nationalPopularVote;
-        const totalCast = Math.floor(ctx.totalVotes * counted);
-        const pShare = pv.player / (pv.player + pv.opponent);
+        // Every reported count comes from the finalized state ballot ledger.
+        const votes = window.ElectionSystem.reportedVotes(ctx.results, ctx.reportedStates);
+        const counted = ctx.totalVotes ? votes.total / ctx.totalVotes : 0;
         const popEl = document.getElementById('en-popvote');
         if (popEl) {
             popEl.textContent = `POPULAR VOTE (${Math.round(counted * 100)}% REPORTING) — ` +
-                `${ctx.results.playerName.split(' ').pop().toUpperCase()}: ${Math.floor(totalCast * pShare).toLocaleString()} · ` +
-                `${ctx.results.opponentName.split(' ').pop().toUpperCase()}: ${Math.floor(totalCast * (1 - pShare)).toLocaleString()}`;
+                `${ctx.results.playerName.split(' ').pop().toUpperCase()}: ${votes.player.toLocaleString()} · ` +
+                `${ctx.results.opponentName.split(' ').pop().toUpperCase()}: ${votes.opponent.toLocaleString()}`;
         }
 
         if (ctx.idx >= ctx.schedule.length) {
@@ -3215,7 +3447,7 @@ window.GameUI = {
         const call = item.call;
         const isPlayer = call.winner === 'player';
         if (isPlayer) ctx.playerEV += call.ev; else ctx.oppEV += call.ev;
-        ctx.calledCount++;
+        ctx.reportedStates.push(call.stateId);
 
         const winnerLast = isPlayer ? pLast : oLast;
         const callClass = isPlayer ? this.getPlayerColorClass() : this.getOpponentColorClass();
@@ -3303,7 +3535,9 @@ window.GameUI = {
         const vpName = gs.vpChoice ? (gs.vpChoice.name || gs.vpChoice) : '—';
         const autopsy = window.GameEngine.buildCampaignAutopsy(results);
         const tipping = autopsy.tippingPoint ? `${autopsy.tippingPoint.name} · ${autopsy.tippingPoint.margin.toFixed(1)} pts · ${autopsy.tippingPoint.ev} EV` : 'No single tipping state';
-        const paths = autopsy.closestLosses.length ? autopsy.closestLosses.map(s => `${s.name} (${s.margin.toFixed(1)})`).join(' · ') : 'No competitive states were lost.';
+        const route = autopsy.missedPath;
+        const paths = route.length ? route.slice(0, 5).map(s => `${s.name} (${s.margin.toFixed(1)} pts, ${s.ev} EV)`).join(' · ')
+            + (route.length > 5 ? ` · and ${route.length - 5} more` : '') : '—';
 
         banner.innerHTML = `
             <div class="winner-banner ${winClass}">
@@ -3325,9 +3559,9 @@ window.GameUI = {
                         <p>${autopsy.verdict}</p>
                         <div class="autopsy-grid">
                             <div><span>Tipping point</span><strong>${tipping}</strong></div>
-                            <div><span>Closest missed path</span><strong>${paths}</strong></div>
-                            <div><span>What worked</span><strong>${autopsy.strengths.join(' · ')}</strong></div>
-                            <div><span>What lagged</span><strong>${autopsy.weaknesses.join(' · ')}</strong></div>
+                            ${route.length ? `<div><span>Closest missed path to 270</span><strong>${paths}</strong></div>` : ''}
+                            <div><span>Strongest indicators</span><strong>${autopsy.strengths.join(' · ')}</strong></div>
+                            <div><span>Weakest indicators</span><strong>${autopsy.weaknesses.join(' · ')}</strong></div>
                             <div><span>Budget efficiency</span><strong>$${this.formatMoney(autopsy.costPerEV)} per EV · $${this.formatMoney(autopsy.cashLeft)} unspent</strong></div>
                         </div>
                     </div>
@@ -3356,10 +3590,9 @@ window.GameUI = {
     startPresidency() {
         const p = window.PresidencySystem.begin();
         this.showScreen('presidency');
-        // First order of business: choose the term's defining goal
-        if (!p.signature) { this.showSignaturePicker(); return; }
         this.renderPresidency();
         this.autoSave();
+        if (!p.over && !p.signature) this.showSignaturePicker();
     },
 
     resolveContingentElection(negotiate) {
@@ -3388,12 +3621,13 @@ window.GameUI = {
             </div>`).join('');
         this.showModal('🏛️ YOUR SIGNATURE INITIATIVE', `
             <p class="text-muted" style="margin-bottom:12px;">Every presidency is remembered for one thing. Choose the goal you'll chase for four years — matched bills and a dedicated national push move it forward, and finishing it defines your legacy.</p>
-            <div class="signature-list">${cards}</div>`);
+            <div class="signature-list">${cards}</div>`, { required: true });
     },
 
     chooseSignature(id) {
         window.PresidencySystem.chooseSignature(id);
-        this.closeModal();
+        if (!window.GameEngine.state.presidency.signature) return;
+        this.closeModal(null, true);
         this.renderPresidency();
         this.autoSave();
     },
@@ -3428,6 +3662,7 @@ window.GameUI = {
                         </div>
                         <div class="pres-portrait">${window.Portraits.html(gs.playerCandidate)}</div>
                     </div>
+                    ${this.renderGoverningBriefing(p, gs)}
                     <div class="pres-stats">
                         <div class="pres-stat approval"><div class="pres-stat-val">${Math.round(p.approval)}%</div><div class="pres-stat-label">APPROVAL</div></div>
                         <div class="pres-stat"><div class="pres-stat-val">${e.gdp.toFixed(1)}%</div><div class="pres-stat-label">GDP</div></div>
@@ -3528,6 +3763,24 @@ window.GameUI = {
             <div class="policy-delivery"><div><span>${policy.name}</span><strong>${policy.status}</strong></div><div class="policy-bar"><i style="width:${policy.implementation}%"></i></div></div>`).join('')}`;
     },
 
+    renderGoverningBriefing(p, gs) {
+        const schedule = window.Simulation.deadlines(p).slice(0, 3);
+        const changes = p.monthlyChange;
+        const delta = (n, suffix) => `${n >= 0 ? '+' : '−'}${Math.abs(n).toFixed(1)}${suffix}`;
+        const receipts = (p.receipts || []).slice(-3).reverse();
+        const status = p.pendingEvent ? 'A required briefing is waiting.'
+            : gs.concurrentCampaign && !gs.electionResult && !gs.countryMonthDue ? 'The next campaign week is due.'
+            : p.acted ? 'The major action is recorded. Advance when ready.'
+            : 'One major action is available this month.';
+        return `<section class="pres-briefing" aria-label="Governing briefing">
+            <h3>Governing briefing</h3>
+            <p>${status}</p>
+            ${changes ? `<p><strong>${changes.date} changes</strong> · Approval ${delta(changes.approval,' pts')} · Growth ${delta(changes.gdp,' pts')} · Debt/GDP ${delta(changes.debt,' pts')}</p>` : ''}
+            ${schedule.length ? `<ul class="pres-deadlines" aria-label="Upcoming business">${schedule.map(item=>`<li><strong>${window.Simulation.label({...p, month:item.month})}</strong> · ${item.label}</li>`).join('')}</ul>` : ''}
+            ${receipts.length ? `<details class="pres-receipt"><summary>Latest decision · ${receipts[0].title}</summary>${receipts.map(receipt=>`<p><strong>${receipt.title}</strong> · ${receipt.date}<br>${receipt.detail}</p>`).join('')}</details>` : ''}
+        </section>`;
+    },
+
     renderMonthlyBriefings(p) {
         const rows = p.calendar && p.calendar.monthlyBriefings ? p.calendar.monthlyBriefings.slice(-3) : [];
         if (!rows.length) return '';
@@ -3555,9 +3808,20 @@ window.GameUI = {
         this.renderPresidency();
     },
 
-    selectWorldNation(id) {
+    selectWorldNation(id, fromPicker=false) {
+        if (!window.WorldSystem.getNation(id)) return;
         this.selectedWorldNation = id;
         this.renderSituationRoom();
+        if (fromPicker) document.getElementById('world-country-search')?.focus({ preventScroll:true });
+        else document.getElementById('world-dossier-title')?.focus({ preventScroll:true });
+    },
+
+    selectWorldRegion(view) {
+        this.worldView = view;
+        const map = document.querySelector('.world-map');
+        map?.setAttribute('viewBox',view);
+        document.querySelectorAll('[data-world-view]').forEach(button =>
+            button.setAttribute('aria-pressed', String(button.dataset.worldView === view)));
     },
 
     adjustWorldView(action) {
@@ -3569,7 +3833,7 @@ window.GameUI = {
         if(action==='up')y-=h*.2;if(action==='down')y+=h*.2;
         x=Math.max(0,Math.min(100-w,x));y=Math.max(0,Math.min(42-h,y));
         this.worldView=[x,y,w,h].map(n=>Number(n.toFixed(3))).join(' ');
-        document.querySelector('.world-map')?.setAttribute('viewBox',this.worldView);
+        this.selectWorldRegion(this.worldView);
     },
 
     renderSituationRoom() {
@@ -3584,26 +3848,26 @@ window.GameUI = {
             const s = world.nations[n.id];
             const cls = s.relation >= 45 ? 'ally' : s.relation <= -35 ? 'hostile' : 'neutral';
             const radius = .55 + n.strength / 180;
-            return `<g class="world-node ${cls} ${n.id === selected.id ? 'selected' : ''}" onclick="GameUI.selectWorldNation('${n.id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();GameUI.selectWorldNation('${n.id}')}" tabindex="0" role="button" aria-label="${n.name}">
+            return `<g class="world-node ${cls} ${n.id === selected.id ? 'selected' : ''}" onclick="GameUI.selectWorldNation('${n.id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();GameUI.selectWorldNation('${n.id}')}" tabindex="0" role="button" aria-label="${n.name}" aria-pressed="${n.id === selected.id}" aria-controls="world-dossier">
                 <circle cx="${n.x}" cy="${n.y}" r="${radius}"></circle><text class="world-flag" x="${n.x}" y="${n.y - radius - 1.1}">${n.flag}</text><text class="world-country-label" x="${n.x}" y="${n.y + radius + 2.5}">${n.name}</text>${s.deployed ? `<path class="deployment-marker" d="M${n.x-1.6},${n.y+3} h3.2 l-1.6,2 z"></path>` : ''}</g>`;
         }).join('');
         const activeConflicts = world.conflicts.filter(c => !c.resolved).length;
         host.innerHTML = `<div class="sit-shell">
-            <header class="sit-header"><button class="btn btn-sm" onclick="GameUI.closeSituationRoom()">← OVAL OFFICE</button><div><div class="sit-kicker">WHITE HOUSE SITUATION ROOM · REAL INSTITUTIONS, EMERGENT SCENARIO</div><h2>GLOBAL COMMAND AUTHORITY</h2></div><div class="defcon-badge defcon-${world.defcon}"><span>DEFCON</span><strong>${world.defcon}</strong></div></header>
+            <header class="sit-header"><button class="btn btn-sm" onclick="GameUI.closeSituationRoom()">← OVAL OFFICE</button><div><div class="sit-kicker">WHITE HOUSE SITUATION ROOM</div><h2>GLOBAL COMMAND AUTHORITY</h2></div><div class="defcon-badge defcon-${world.defcon}"><span>DEFCON</span><strong>${world.defcon}</strong></div></header>
             <div class="sit-status"><span>GLOBAL TENSION <strong>${Math.round(world.globalTension)}</strong></span><span>ACTIVE CONFLICTS <strong>${activeConflicts}</strong></span><span>DIPLOMATIC STANDING <strong>${Math.round(p.diplomaticStanding)}</strong></span><span>MONTHLY MOVE <strong>${p.acted ? 'USED' : 'AVAILABLE'}</strong></span></div>
             <main class="sit-grid"><section class="world-map-wrap"><div class="world-map-title"><strong>GLOBAL STRATEGIC PICTURE</strong><span>Natural Earth boundaries · major nations, U.S. allies and adversaries · fictional strategic scores</span></div>
-                <div class="world-tools"><label for="world-country-search">Country</label><select id="world-country-search" onchange="GameUI.selectWorldNation(this.value)">${WS.NATIONS.slice().sort((a,b)=>a.name.localeCompare(b.name)).map(n=>`<option value="${n.id}" ${selected.id===n.id?'selected':''}>${n.name}</option>`).join('')}</select>
-                ${[['World','0 0 100 42'],['Europe','44 4 22 14'],['Asia','62 6 38 25'],['Americas','0 0 46 42']].map(([name,view])=>`<button class="btn btn-sm" onclick="GameUI.worldView='${view}';GameUI.renderSituationRoom()">${name}</button>`).join('')}</div>
+                <div class="world-tools world-picker"><label for="world-country-search">Country</label><select id="world-country-search" aria-controls="world-dossier" onchange="GameUI.selectWorldNation(this.value,true)">${WS.NATIONS.slice().sort((a,b)=>a.name.localeCompare(b.name)).map(n=>`<option value="${n.id}" ${selected.id===n.id?'selected':''}>${n.name}</option>`).join('')}</select></div>
+                <div class="world-tools world-regions" role="group" aria-label="Map regions">${[['World','0 0 100 42'],['Europe','44 4 22 14'],['Asia','62 6 38 25'],['Americas','0 0 46 42']].map(([name,view])=>`<button class="btn btn-sm" data-world-view="${view}" aria-pressed="${(this.worldView || '0 0 100 42') === view}" onclick="GameUI.selectWorldRegion('${view}')">${name}</button>`).join('')}</div>
                 <div class="world-tools map-navigation" role="group" aria-label="Map navigation">${[['in','Zoom in','+'],['out','Zoom out','−'],['left','Pan west','←'],['right','Pan east','→'],['up','Pan north','↑'],['down','Pan south','↓']].map(([action,label,symbol])=>`<button class="btn btn-sm" aria-label="${label}" onclick="GameUI.adjustWorldView('${action}')">${symbol}</button>`).join('')}<small>Largest by population (2019 reference), plus strategic partners and adversaries.</small></div>
                 <svg class="world-map" viewBox="${this.worldView || '0 0 100 42'}" aria-label="Strategic world map">
                 <defs><linearGradient id="ocean" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#102b45"/><stop offset="1" stop-color="#07121e"/></linearGradient></defs><rect width="100" height="100" fill="url(#ocean)"></rect>
                 <path class="map-gridline" d="M0 20H100M0 40H100M0 60H100M0 80H100M20 0V100M40 0V100M60 0V100M80 0V100"></path>${WS.LAND_PATHS.map(d => `<path class="continent" d="${d}"></path>`).join('')}
                 <g class="usa-home"><circle cx="${WS.home?.x || 24}" cy="${WS.home?.y || 30}" r="1.2"></circle><text x="${WS.home?.x || 24}" y="${(WS.home?.y || 30)+3}">UNITED STATES</text></g>${nodes}</svg>
                 <div class="map-legend"><span class="ally">ALLY / PARTNER</span><span class="neutral">NONALIGNED</span><span class="hostile">HOSTILE</span><span>▲ U.S. DEPLOYMENT</span></div></section>
-                <aside class="nation-dossier"><div class="dossier-flag">${selected.flag}</div><div class="dossier-kicker">COUNTRY DOSSIER</div><h3>${selected.name}</h3><p class="text-muted">Population reference: ${(selected.population/1e6).toFixed(1)}M (${selected.populationYear})</p>
+                <aside class="nation-dossier" id="world-dossier" aria-labelledby="world-dossier-title"><div class="dossier-flag" aria-hidden="true">${selected.flag}</div><div class="dossier-kicker">COUNTRY DOSSIER</div><h3 id="world-dossier-title" tabindex="-1">${selected.name}</h3><p class="text-muted">Population reference: ${(selected.population/1e6).toFixed(1)}M (${selected.populationYear})</p>
                     <div class="dossier-stats"><div><span>RELATIONS</span><strong>${Math.round(selectedState.relation)}</strong></div><div><span>TENSION</span><strong>${Math.round(selectedState.tension)}</strong></div><div><span>MILITARY</span><strong>${selected.strength}</strong></div><div><span>ECONOMY</span><strong>${selected.economy}</strong></div><div><span>INTEL</span><strong>${selectedState.intelligence}%</strong></div><div><span>STATUS</span><strong>${selectedState.allied ? 'PARTNER' : 'UNALIGNED'}</strong></div></div>
                     <div class="dossier-tags">${selected.nuclear ? '<span class="nuclear-tag">☢ NUCLEAR POWER</span>' : ''}${selected.treaty ? `<span>${selected.treaty}</span>` : ''}${selectedState.sanctions ? `<span>SANCTIONS ×${selectedState.sanctions}</span>` : ''}</div>
-                    <div class="sit-actions"><button class="btn btn-sm" ${p.acted ? 'disabled' : ''} onclick="GameUI.doWorldAction('summit','${selected.id}')">SUMMIT</button><button class="btn btn-sm" ${p.acted ? 'disabled' : ''} onclick="GameUI.doWorldAction('aid','${selected.id}')">AID</button><button class="btn btn-sm" ${p.acted ? 'disabled' : ''} onclick="GameUI.doWorldAction('sanction','${selected.id}')">SANCTION</button><button class="btn btn-sm" ${p.acted ? 'disabled' : ''} onclick="GameUI.doWorldAction('deploy','${selected.id}')">${selectedState.deployed ? 'STAND DOWN' : 'DEPLOY'}</button><button class="btn btn-sm" ${p.acted ? 'disabled' : ''} onclick="GameUI.doWorldAction('ally','${selected.id}')">SECURITY PACT</button></div>
+                    ${this.renderForeignAffairsActions(p, selected, selectedState)}
                     ${selected.nuclear && world.defcon <= 2 ? `<button class="btn nuclear-order" onclick="GameUI.confirmNuclearLaunch('${selected.id}')">☢ AUTHORIZE NUCLEAR STRIKE</button>` : ''}
                 </aside></main>
             <section class="sit-feed"><div class="panel-section-title">INTELLIGENCE FEED</div>${(p.calendar.monthlyBriefings || []).slice(-5).reverse().map(x => `<div><strong>${x.month}</strong><span>${x.headline}</span></div>`).join('') || '<div><span>Awaiting the first monthly intelligence estimate.</span></div>'}</section>
@@ -3617,6 +3881,18 @@ window.GameUI = {
         this.showToast(result.summary, 'success');
         this.renderSituationRoom();
         this.autoSave();
+    },
+    renderForeignAffairsActions(p, nation, state) {
+        const world = window.WorldSystem;
+        const actions = [['summit','Summit'], ['aid','Aid'],
+            ['sanction','Sanction'], ['deploy',state.deployed ? 'Stand down' : 'Deploy'], ['ally','Security pact']];
+        const incident = p.world.flashpoints.find(item=>!item.resolved && item.nations.includes(nation.id));
+        const commonBlock = world.actionBlocker('summit', nation.id, p);
+        const pactBlock = !commonBlock && world.actionBlocker('ally', nation.id, p);
+        return `${incident ? `<p class="crisis-text"><strong>Open incident</strong> · ${incident.title}. A summit can resolve it when bilateral tensions ease.</p>` : ''}
+            <div class="sit-actions">${actions.map(([id,label])=>`<button class="btn btn-sm" ${world.actionBlocker(id,nation.id,p) ? 'disabled' : ''} onclick="GameUI.doWorldAction('${id}','${nation.id}')">${label}</button>`).join('')}</div>
+            ${commonBlock || pactBlock ? `<p class="text-muted">${commonBlock || pactBlock}</p>` : ''}
+            <p class="text-muted">Aid adds 0.4 debt points. A security pact costs 1 political capital.</p>`;
     },
 
     confirmNuclearLaunch(nationId) {
@@ -3647,42 +3923,16 @@ window.GameUI = {
     doPresidencyAct(type, payload) {
         const result = window.PresidencySystem.act(type, payload || {});
         if (!result) return;
-        if (result.type === 'bill') {
-            this.closeModal();
-            this.showModal(result.passed ? '📜 SIGNED INTO LAW' : '🚫 DEAD ON THE FLOOR', `
-                <div style="text-align:center;">
-                    <div class="iv-tier ${result.passed ? 'great' : 'bad'}">${result.bill.name}</div>
-                    <p class="text-muted">The whip count gave it ${result.odds}%. ${result.passed
-                        ? 'The gavel falls — it passes. Signing ceremony on the South Lawn.'
-                        : 'It falls short. The capital is spent and the headlines are brutal.'}</p>
-                    <button class="btn btn-primary" onclick="GameUI.closeModal(); GameUI.renderPresidency();">CONTINUE</button>
-                </div>`);
-        } else if (result.type === 'eo') {
-            this.closeModal();
-            this.showToast(`Executive order signed: ${result.eo.name}`, 'success');
-            this.renderPresidency();
-        } else if (result.type === 'initiative') {
-            if (result.done) {
-                this.showModal('🏆 A DEFINING ACHIEVEMENT', `
-                    <div style="text-align:center;">
-                        <div class="iv-tier great">${result.signature.icon} ${result.signature.name}</div>
-                        <p class="text-muted">You did it. This is what your presidency will be remembered for — history books, textbooks, the works.</p>
-                        <button class="btn btn-primary" onclick="GameUI.closeModal(); GameUI.renderPresidency();">CONTINUE</button>
-                    </div>`);
-            } else {
-                this.showToast(`${result.signature.name}: +${result.gain} progress (${result.signature.progress}/${result.signature.target})`, 'success');
-                this.renderPresidency();
-            }
+        this.closeModal();
+        if (result.type === 'initiative' && result.done) {
+            this.showToast(`${result.signature.name} achieved.`, 'success');
         } else if (result.type === 'reopen') {
-            this.showToast('Government reopened — the shutdown ends.', 'success');
-            this.renderPresidency();
-        } else if (['relief', 'continuity', 'rebuild'].includes(result.type)) {
+            this.showToast('Government reopened.', 'success');
+        } else if (result.move) {
             this.showToast(result.move.text, 'success');
-            this.renderPresidency();
-        } else {
-            this.showToast(type === 'barnstorm' ? `Barnstorm complete — approval +${result.gain}` : `Foreign tour complete — approval +${result.gain}`, 'success');
-            this.renderPresidency();
         }
+        this.renderPresidency();
+        this.autoSave();
     },
 
     showBillPicker() {
@@ -3723,15 +3973,23 @@ window.GameUI = {
     openGoverning() { this.closeModal(); this.showScreen('presidency'); this.renderPresidency(); this.autoSave(); },
 
     showNarrative(entry) {
-        const gs=window.GameEngine.state, arc=window.NarrativeDirector.arcs.find(a=>a.id===entry.arc),node=arc.nodes[entry.stage];
+        const gs = window.GameEngine.state;
+        const view = window.NarrativeDirector.view(entry, gs);
+        if (!view) return;
+        const {arc, title, description, choices} = view;
         gs.narrative=gs.narrative || {arcs:{},history:[]};gs.narrative.pending=entry;
-        this.showModal(`${arc.title} · ${entry.stage+1}/4`,`<h3>${node[0]}</h3><p>${node[1]}</p>${node.slice(2).map((choice,i)=>`<button class="btn interview-answer" onclick="GameUI.resolveNarrative(${i})">${choice[0]}</button>`).join('')}`);this.autoSave();
+        this.showModal(`${arc.title} · ${entry.stage+1}/${arc.nodes.length}`,
+            `<h3>${title}</h3><p>${description}</p>${choices.map((choice,i)=>`<button class="btn interview-answer" onclick="GameUI.resolveNarrative(${i})">${choice[0]}</button>`).join('')}`);
+        this.autoSave();
     },
 
     resolveNarrative(index) {
         const gs=window.GameEngine.state, entry=gs.narrative?.pending;
         const result=window.NarrativeDirector.resolve(entry,index);if(!result.ok)return;
-        this.closeModal();if(entry.phase==='presidency')this.renderPresidency();else this.renderGameScreen();this.autoSave();
+        this.closeModal();
+        if (entry.phase === 'presidency') this.afterPresidencyEvent();
+        else this.renderGameScreen();
+        this.autoSave();
     },
 
     returnToCampaign() {
@@ -3777,7 +4035,7 @@ window.GameUI = {
         } else if (event.kind === 'crisis') {
             const crisis = window.PresidencySystem.CRISES.find(c => c.id === event.id);
             const choices = crisis.choices.map((c, i) =>
-                `<button class="btn interview-answer" onclick="GameUI.resolvePresidencyCrisis(${i})">${c.text} <span class="crisis-tag">${c.tag}</span></button>`).join('');
+                `<button class="btn interview-answer" onclick="GameUI.resolvePresidencyCrisis(${i})">${c.text} <span class="crisis-tag">${Math.round(window.PresidencySystem.crisisOdds(p,c)*100)}% forecast · ${c.tag}</span></button>`).join('');
             this.showModal(`🚨 ${crisis.title}`, `
                 <div class="crisis-stage">
                     <p class="crisis-text">${crisis.text}</p>
@@ -3810,8 +4068,10 @@ window.GameUI = {
             this.showImpeachment();
         } else if (event.kind === 'budget') {
             const p2 = window.GameEngine.state.presidency;
-            const choices = window.PresidencySystem.BUDGET_CHOICES.map((c, i) =>
-                `<button class="btn interview-answer" ${['reform','concede'].includes(c.id)&&p2.capital<2?'disabled':''} onclick="GameUI.resolveBudget(${i})">${c.label} <span class="crisis-tag">${c.tag}</span><small>${c.desc}</small></button>`).join('');
+            const choices = window.PresidencySystem.BUDGET_CHOICES.map((c, i) => {
+                const quote = window.PresidencySystem.previewBudget(p2, i);
+                return `<button class="btn interview-answer" ${p2.capital < quote.capital ? 'disabled' : ''} onclick="GameUI.resolveBudget(${i})">${c.label} <span class="crisis-tag">${quote.capital} capital · ${Math.round(quote.chance * 100)}% chance · ${quote.balance.toFixed(1)}% balance if passed</span><small>${c.desc}</small></button>`;
+            }).join('');
             this.showModal('💰 THE BUDGET DEADLINE', `
                 <div class="crisis-stage">
                     <p class="crisis-text">Appropriations expire at midnight and the debt ceiling is looming. Debt stands at <strong>${Math.round(p2.fiscal.debt)}% of GDP</strong>, the House is <strong>${p2.congress.houseMajority ? 'yours' : 'against you'}</strong>. How do you handle it?</p>
@@ -3860,43 +4120,30 @@ window.GameUI = {
     },
 
     deliverSotu(tone) {
-        const res = window.PresidencySystem.deliverSotu(this._sotuTheme, tone);
-        if(!res) return;
-        const cls = res.score >= 75 ? 'great' : res.score >= 42 ? '' : 'bad';
-        this.showModal('🎙️ THE VERDICT', `
-            <div style="text-align:center;">
-                <div class="iv-tier ${cls}">${res.tier}</div>
-                <p class="text-muted">The reviews are in. ${res.approvalDelta >= 0 ? `Approval ${res.approvalDelta > 0 ? '+' + res.approvalDelta : 'unchanged'}.` : `Approval ${res.approvalDelta}.`} ${res.score >= 58 ? 'A speech that gives you room to govern.' : res.score >= 42 ? 'It filled an hour of airtime and little else.' : 'The pundits are merciless. That one hurt.'}</p>
-                <button class="btn btn-primary" onclick="GameUI.closeModal(); GameUI.acknowledgePresidencyEvent();">CONTINUE</button>
-            </div>`);
+        const presidency = window.PresidencySystem;
+        const result = presidency.deliverSotu(this._sotuTheme, tone);
+        if (!result) return;
+        const p = window.GameEngine.state.presidency;
+        window.Simulation.receipt(p, 'State of the Union',
+            `${result.tier} · approval ${result.approvalDelta >= 0 ? '+' : ''}${result.approvalDelta}`);
+        this.acknowledgePresidencyEvent();
     },
 
     resolveBudget(choiceIndex) {
-        const res = window.PresidencySystem.resolveBudget(choiceIndex);
-        if (!res) return;
-        if(res.ok===false) {this.showToast(res.label,'warning');return;}
+        const result = window.PresidencySystem.resolveBudget(choiceIndex);
+        if (!result) return;
+        if (result.ok === false) {
+            this.showToast(result.label,'warning');
+            return;
+        }
         this.closeModal();
-        this.showModal(res.shutdown ? '🚧 SHUTDOWN' : '💰 BUDGET RESOLVED', `
-            <div style="text-align:center;">
-                <div class="iv-tier ${res.good ? 'great' : 'bad'}">${res.label}</div>
-                <p class="text-muted">${res.shutdown
-                    ? 'Federal services are disrupted. Your approval will fall each month until you reopen the government.'
-                    : 'The government is funded and the cliff is behind you — for now.'}</p>
-                <button class="btn btn-primary" onclick="GameUI.closeModal(); GameUI.afterPresidencyEvent();">CONTINUE</button>
-            </div>`);
+        this.afterPresidencyEvent();
     },
 
     resolvePresidencyScandal(responseIndex) {
-        const res = window.PresidencySystem.resolveScandal(responseIndex);
-        if (!res) return;
+        if (!window.PresidencySystem.resolveScandal(responseIndex)) return;
         this.closeModal();
-        const cls = res.coverup ? 'bad' : res.heat < 30 ? 'great' : '';
-        this.showModal(res.coverup ? '🕳️ NOW IT\'S A COVER-UP' : '🗞️ THE STORY PLAYS OUT', `
-            <div style="text-align:center;">
-                <div class="iv-tier ${cls}">HEAT ${res.heat}/100</div>
-                <p class="text-muted">${res.note}${res.heat >= 70 ? ' At this heat — and with the House against you — impeachment is on the table.' : ''}</p>
-                <button class="btn btn-primary" onclick="GameUI.closeModal(); GameUI.afterPresidencyEvent();">CONTINUE</button>
-            </div>`);
+        this.afterPresidencyEvent();
     },
 
     showImpeachment() {
@@ -3929,7 +4176,7 @@ window.GameUI = {
             </div>`);
         let shown = 0;
         const timer = setInterval(() => {
-            shown = Math.min(100, shown + 3 + Math.floor(window.GameEngine.random() * 4));
+            shown = Math.min(100, shown + 5);
             const g = Math.round(res.convict * shown / 100);
             const el = document.getElementById('imp-guilty');
             if (!el) { clearInterval(timer); return; }
@@ -3955,31 +4202,15 @@ window.GameUI = {
     },
 
     resolvePresidencyCrisis(choiceIndex) {
-        const res = window.PresidencySystem.resolveCrisis(choiceIndex);
-        if (!res) return;
+        if (!window.PresidencySystem.resolveCrisis(choiceIndex)) return;
         this.closeModal();
-        this.showModal(res.success ? '✅ CRISIS HANDLED' : '❌ IT GOT AWAY FROM YOU', `
-            <div style="text-align:center;">
-                <div class="iv-tier ${res.success ? 'great' : 'bad'}">${res.crisis.title}</div>
-                <p class="text-muted">${res.success
-                    ? `The ${res.choice.tag.toLowerCase()} play works. The country notices when it goes right.`
-                    : `The ${res.choice.tag.toLowerCase()} play backfires. The clips are rough and the numbers follow.`}</p>
-                <button class="btn btn-primary" onclick="GameUI.closeModal(); GameUI.afterPresidencyEvent();">CONTINUE</button>
-            </div>`);
+        this.afterPresidencyEvent();
     },
 
     appointPresidencyJustice(pickIndex) {
-        const res = window.PresidencySystem.appointJustice(pickIndex);
-        if (!res) return;
+        if (!window.PresidencySystem.appointJustice(pickIndex)) return;
         this.closeModal();
-        this.showModal(res.confirmed ? '🏛️ CONFIRMED TO THE COURT' : '🏛️ NOMINATION REJECTED', `
-            <div style="text-align:center;">
-                <div class="iv-tier ${res.confirmed ? 'great' : 'bad'}">${res.votesFor}–${res.votesAgainst}</div>
-                <p class="text-muted">${res.confirmed
-                    ? `Your pick — ${res.pick.name} — takes the bench for life. Few things you sign will matter longer.`
-                    : 'The Senate votes it down. The seat sits open and the loss stings.'}</p>
-                <button class="btn btn-primary" onclick="GameUI.closeModal(); GameUI.afterPresidencyEvent();">CONTINUE</button>
-            </div>`);
+        this.afterPresidencyEvent();
     },
 
     acknowledgePresidencyEvent() {
@@ -3990,20 +4221,12 @@ window.GameUI = {
 
     afterPresidencyEvent() {
         const p = window.GameEngine.state.presidency;
-        if (p.pendingEvent) { this.endPresidencyQuarter(); return; }
-        if (p.midtermVerdict && !p.midtermShown) {
-            p.midtermShown = true;
-            const v = p.midtermVerdict;
-            this.showModal('🗳️ MIDTERM ELECTION NIGHT', `
-                <div style="text-align:center;">
-                    <div class="iv-tier ${v.tier === 'HELD THE LINE' ? 'great' : v.tier === 'SHELLACKING' ? 'bad' : ''}">${v.tier}</div>
-                    <p class="text-muted">${v.text}</p>
-                    <div class="iv-headline">${v.seats}</div>
-                    <button class="btn btn-primary" onclick="GameUI.closeModal(); GameUI.renderPresidency();">CONTINUE</button>
-                </div>`);
+        if (p.pendingEvent) {
+            this.endPresidencyQuarter();
             return;
         }
         this.renderPresidency();
+        this.autoSave();
     },
 
     renderLegacyReport() {
@@ -4039,7 +4262,7 @@ window.GameUI = {
                     ${this.renderCareerArchive()}
                     <div class="mt-2 btn-group" style="justify-content:center;">
                         ${this._canRunAgain(p, L) ? `<button class="btn btn-primary btn-lg" onclick="GameUI.runForReelection()">🇺🇸 RUN FOR RE-ELECTION (2032)</button>` : ''}
-                        ${gs.isIncumbentRun && p.term===1 && gs.electionResult?.winner==='player'?'<button class="btn btn-primary" onclick="GameUI.startTransition()">BEGIN SECOND-TERM TRANSITION</button>':''}
+                        ${window.Simulation.canStartSecondTerm(gs)?'<button class="btn btn-primary" onclick="GameUI.startTransition()">BEGIN SECOND-TERM TRANSITION</button>':''}
                         <button class="btn ${this._canRunAgain(p, L) ? '' : 'btn-primary'} btn-lg" onclick="GameUI.startNewGame()">NEW CAMPAIGN</button>
                         <button class="btn btn-lg" onclick="GameUI.showScreen('title')">MAIN MENU</button>
                     </div>
@@ -4049,7 +4272,7 @@ window.GameUI = {
 
     // Eligible for re-election: not removed/apocalyptic, and not term-limited
     _canRunAgain(p, L) {
-        return !L.removed && p.population>0 && (p.term || 1)<2 && !window.GameEngine.state.isIncumbentRun;
+        return !L.removed && p.population>0 && p.month>=49 && (p.term || 1)<2 && !window.GameEngine.state.isIncumbentRun;
     },
 
     renderCareerArchive() {
@@ -4057,8 +4280,9 @@ window.GameUI = {
         return `<details class="career-archive" open><summary>THE COMPLETE CAREER RECORD</summary>
             <h3>Election mandates</h3>${career.elections.map(e=>`<p>${e.year}: ${e.winner==='player'?'Won':'Lost'} · ${e.playerEV} electoral votes · ${e.popularVote?.player??'—'}% popular vote${e.contingent?' · Contingent election':''}</p>`).join('')}
             <div class="table-scroll"><table><caption>Annual governing outcomes</caption><thead><tr><th scope="col">Year</th><th scope="col">Approval</th><th scope="col">GDP</th><th scope="col">Debt/GDP</th><th scope="col">Population</th><th scope="col">Stability</th></tr></thead><tbody>${career.annualSnapshots.filter(s=>s.year).map(s=>`<tr><th scope="row">${s.year}</th><td>${Math.round(s.approval)}%</td><td>${s.economy.gdp.toFixed(1)}%</td><td>${s.debt.toFixed(1)}%</td><td>${s.population.toFixed(1)}M</td><td>${s.stability||'Not recorded'}</td></tr>`).join('')}</tbody></table></div>
-            <h3>Promises and delivery</h3>${career.promises.map(p=>`<p>Term ${p.term} · ${p.name} — <strong>${p.status}</strong>${p.dueMonth?` (deadline: month ${p.dueMonth})`:''}</p>`).join('')||'<p>No campaign commitments recorded.</p>'}
-            <h3>Military record</h3>${career.wars.map(w=>`<p>${w.adversary} — ${w.outcome}; ${Number(w.cost||0).toFixed(1)} GDP points; ${Number(w.casualties||0).toFixed(1)}k casualties. ${w.authorization||'Authorization not recorded'}.</p>`).join('')||'<p>No completed wars.</p>'}
+            <h3>Terms of office</h3>${career.termSummaries.map(term=>`<p>Term ${term.term} · ${{completed:'completed',removed:'removed from office',extinction:'ended after population loss'}[term.ending || 'completed']} · ${term.laws} laws · ${term.debt.toFixed(1)}% debt/GDP</p>`).join('')||'<p>No term summary recorded.</p>'}
+            <h3>Promises and delivery</h3>${career.promises.map(p=>`<p>Term ${p.term} · ${p.name} — <strong>${p.status}</strong>${p.dueMonth?` (deadline: month ${p.dueMonth})`:''}${p.result?` · delivered through ${p.result}`:''}</p>`).join('')||'<p>No campaign commitments recorded.</p>'}
+            <h3>Military record</h3>${career.wars.map(w=>`<p>${w.adversary} — ${w.outcome} · ${Number(w.cost||0).toFixed(1)} GDP points · ${Number(w.casualties||0).toFixed(1)}k military casualties${w.civilianDeaths?` · ${w.civilianDeaths} million civilian deaths`:''}. ${w.authorization||'Authorization not recorded'}.</p>`).join('')||'<p>No completed wars.</p>'}
             <details><summary>Decision timeline (${career.decisions.length} entries)</summary>${career.decisions.filter(d=>!['campaign_action','maintain_course'].includes(d.type)).map(d=>`<p>Term ${d.term}${d.month?`, month ${d.month}`:`, week ${d.week}`} · ${d.type.replace(/_/g,' ')}${d.action?`: ${d.action}`:''}${d.verdict?` — ${d.verdict}`:''}${d.text?`<br>${d.text}`:''}</p>`).join('')}</details>
             <p class="text-muted">Missing history from older saves is left unrecorded; no outcomes are invented.</p></details>`;
     },
@@ -4066,6 +4290,7 @@ window.GameUI = {
     runForReelection() {
         const gs = window.GameEngine.state;
         const p = gs.presidency;
+        if (!p || p.term !== 1 || p.month < 41 || p.removedFromOffice || p.population <= 0 || gs.isIncumbentRun) return;
         const L = p.legacy || window.PresidencySystem.computeLegacy();
         const seed = {
             term: p.term || 1,
@@ -4148,7 +4373,7 @@ window.GameUI = {
         const w = p.war;
         const nuke = w.adversary.nuclear;
         return `
-            <div class="panel-section-title">${acted ? 'ORDERS ARE GIVEN' : 'YOUR WAR ORDERS THIS QUARTER'}</div>
+            <div class="panel-section-title">${acted ? 'ORDERS ARE GIVEN' : 'YOUR WAR ORDERS THIS MONTH'}</div>
             <button class="btn action-btn war-order" ${acted ? 'disabled' : ''} onclick="GameUI.doWarPosture('escalate')">
                 <span class="action-icon">💥</span>
                 <span class="action-copy"><span class="action-label">Escalate — Surge</span><span class="action-desc">Throw everything forward. Best chance to swing the front — highest casualties${nuke ? ', and against a nuclear foe, real risk of the unthinkable' : ''}.</span></span>
@@ -4160,6 +4385,10 @@ window.GameUI = {
             <button class="btn action-btn war-order" ${acted ? 'disabled' : ''} onclick="GameUI.doWarPosture('negotiate')">
                 <span class="action-icon">🕊️</span>
                 <span class="action-copy"><span class="action-label">Sue for Peace</span><span class="action-desc">End it now. The deal you get depends entirely on who's winning today.</span></span>
+            </button>
+            <button class="btn action-btn war-order" ${acted ? 'disabled' : ''} onclick="GameUI.doWarPosture('withdraw')">
+                <span class="action-icon">↩️</span>
+                <span class="action-copy"><span class="action-label">Order Withdrawal</span><span class="action-desc">End the mission without another round. Approval and legacy fall, but future costs stop.</span></span>
             </button>`;
     },
 
@@ -4197,19 +4426,21 @@ window.GameUI = {
 
     showWarAuthorization(adversaryId) {
         const adversary = window.WarSystem.getAdversary(adversaryId);
+        const p = window.GameEngine.state.presidency;
+        if (!adversary || !p) return;
         this.showModal('WAR AUTHORIZATION & MISSION', `
             <div class="crisis-stage">
                 <p class="crisis-text">Before forces move against ${adversary.name}, put the case on the record. The authorization, objective, projected duration, casualties, and cost will return in any reelection campaign.</p>
                 <div class="interview-answers">
-                    <button class="btn interview-answer" onclick="GameUI.declareWar('${adversaryId}','CONGRESSIONAL AUTHORIZATION')">Seek congressional authorization <span class="crisis-tag">LEGITIMATE · SLOWER</span></button>
-                    <button class="btn interview-answer" onclick="GameUI.declareWar('${adversaryId}','ALLIED TREATY AUTHORITY')">Invoke allied treaty authority <span class="crisis-tag">COALITION CREDIBILITY</span></button>
-                    <button class="btn interview-answer" onclick="GameUI.declareWar('${adversaryId}','ARTICLE II EMERGENCY AUTHORITY')">Act under Article II emergency authority <span class="crisis-tag">FAST · ACCOUNTABILITY RISK</span></button>
+                    <button class="btn interview-answer" ${p.capital < 1 ? 'disabled' : ''} onclick="GameUI.declareWar('${adversaryId}','CONGRESSIONAL AUTHORIZATION')">Seek congressional authorization <span class="crisis-tag">1 CAPITAL · APPROVAL +1</span></button>
+                    <button class="btn interview-answer" onclick="GameUI.declareWar('${adversaryId}','ALLIED TREATY AUTHORITY')">Invoke allied treaty authority <span class="crisis-tag">NO IMMEDIATE APPROVAL CHANGE</span></button>
+                    <button class="btn interview-answer" onclick="GameUI.declareWar('${adversaryId}','ARTICLE II EMERGENCY AUTHORITY')">Act under Article II emergency authority <span class="crisis-tag">APPROVAL −2</span></button>
                 </div>
             </div>`);
     },
 
     declareWar(adversaryId, authorization) {
-        window.PresidencySystem.act('declarewar', { adversaryId, authorization });
+        if (!window.PresidencySystem.act('declarewar', { adversaryId, authorization })) return;
         this.closeModal();
         const w = window.GameEngine.state.presidency.war;
         this.showModal('⚔️ THE UNITED STATES IS AT WAR', `
@@ -4389,16 +4620,32 @@ window.GameUI = {
     // TRANSITION & CABINET
     // ═══════════════════════════════════════════════
     startTransition() {
-        if (!this._lastResults) return;
-        const gs=window.GameEngine.state;
+        const gs = window.GameEngine.state;
+        const result = gs.electionResult || this._lastResults;
+        if (result?.winner !== 'player') return;
+        let priorCabinet;
         if (gs.isIncumbentRun && gs.presidency) {
-            if (!gs.presidency.over) { this.openGoverning(); this.showToast('The current term continues until January 20.','info'); return; }
-            if (this._lastResults.winner!=='player') return;
-            window.CareerSystem.snapshotCountry(gs.presidency);
-            gs.presidency=null; gs.transition=null;
+            if (!gs.presidency.over) {
+                this.openGoverning();
+                this.showToast('The current term continues until January 20.', 'info');
+                return;
+            }
+            if (!window.Simulation.canStartSecondTerm(gs)) {
+                this.showToast('This career has ended.', 'info');
+                return;
+            }
+            const snapshot = window.CareerSystem.snapshotCountry(gs.presidency);
+            priorCabinet = window.Simulation.retainedCabinet(snapshot);
+            gs.presidency = null;
+            gs.transition = null;
         }
         this.showScreen('election-night');
-        window.GameEngine.beginTransition(this._lastResults);
+        const transition = window.GameEngine.beginTransition(result);
+        if (priorCabinet) {
+            transition.posts = priorCabinet;
+            transition.retainedPostIds = Object.keys(priorCabinet);
+            window.GameEngine.checkTransitionComplete();
+        }
         this.renderTransition();
     },
 
@@ -4412,11 +4659,14 @@ window.GameUI = {
         const partyClass = gs.playerCandidate.party === 'Democrat' ? 'dem' : 'rep';
         const seatPct = t.senateSeats;
         const filled = window.CabinetData.POSTS.filter(p => t.posts[p.id]).length;
+        const retainedIds = t.retainedPostIds || [];
 
         const cardFor = (post) => {
             const pick = t.posts[post.id];
             if (pick) {
-                const vote = pick.votesFor !== null && pick.votesFor !== undefined
+                const retained = retainedIds.includes(post.id);
+                const vote = retained ? '<span class="cab-vote appointed">RETAINED FROM FIRST TERM</span>' :
+                    pick.votesFor !== null && pick.votesFor !== undefined
                     ? `<span class="cab-vote">CONFIRMED ${pick.votesFor}–${pick.votesAgainst}</span>`
                     : `<span class="cab-vote appointed">APPOINTED</span>`;
                 return `
@@ -4427,6 +4677,7 @@ window.GameUI = {
                         <div class="cab-name">${pick.name}</div>
                         <div class="cab-pick-title">${pick.title || ''}</div>
                         ${vote}
+                        ${retained ? `<button class="btn btn-sm" onclick="GameUI.reviewCabinetReplacement('${post.id}')">Consider replacement</button>` : ''}
                     </div>`;
             }
             return `
@@ -4450,7 +4701,6 @@ window.GameUI = {
 
         host.innerHTML = `
             <div class="transition-shell">
-                ${finale}
                 <div class="transition-header">
                     <div class="transition-kicker">THE TRANSITION · 73 DAYS TO INAUGURATION</div>
                     <h2>PRESIDENT-ELECT ${gs.playerCandidate.name.toUpperCase()}</h2>
@@ -4467,11 +4717,42 @@ window.GameUI = {
                         </div>
                         <div class="cab-progress">${filled}/${window.CabinetData.POSTS.length} SEATS FILLED</div>
                     </div>
+                    ${retainedIds.length ? '<p class="retained-cabinet-label">Serving officials can continue into your second term. Review replacements below, or begin your presidency with the lineup shown.</p>' : ''}
                 </div>
+                ${finale}
                 ${postCards}
                 ${logLines ? `<div class="transition-log">${logLines}</div>` : ''}
             </div>`;
         host.scrollTop = 0;
+    },
+
+    reviewCabinetReplacement(postId) {
+        const transition = window.GameEngine.state.transition;
+        if (!transition?.retainedPostIds?.includes(postId) || !transition.posts[postId]) return;
+        transition.replacementBackups ||= {};
+        transition.replacementBackups[postId] = transition.posts[postId];
+        delete transition.posts[postId];
+        transition.retainedPostIds = transition.retainedPostIds.filter(id => id !== postId);
+        transition.complete = false;
+        this.renderTransition();
+        this.showCabinetPicker(postId);
+    },
+
+    restoreCabinetMember(postId) {
+        const transition = window.GameEngine.state.transition;
+        const previous = transition?.replacementBackups?.[postId];
+        if (!previous || transition.posts[postId]) return;
+        const person = window.People.key(previous);
+        if (Object.values(transition.posts).some(member=>window.People.key(member) === person)) {
+            this.showToast('This official has already accepted another post.', 'warning');
+            return;
+        }
+        transition.posts[postId] = previous;
+        transition.retainedPostIds.push(postId);
+        delete transition.replacementBackups[postId];
+        window.GameEngine.checkTransitionComplete();
+        this.closeModal();
+        this.renderTransition();
     },
 
     showCabinetPicker(postId) {
@@ -4503,6 +4784,7 @@ window.GameUI = {
         this._pickerOptions = options;
         this.showModal(`${post.icon} ${post.title}`, `
             <p class="text-muted" style="margin-bottom:12px;">${post.desc} ${post.confirmable ? `Your Senate holds <strong>${t.senateSeats}</strong> seats — 50 votes confirms (your VP breaks a tie).${options.some(o => o.acting) ? ' The regular bench is exhausted, so a career official may now serve in an acting capacity.' : ''}` : ''}</p>
+            ${t.replacementBackups?.[postId] ? `<button class="btn" onclick="GameUI.restoreCabinetMember('${postId}')">Keep the preceding official</button>` : ''}
             <div class="cabinet-option-list">${cards}</div>`);
     },
 
@@ -4557,7 +4839,7 @@ window.GameUI = {
             </div>`);
         let shown = 0;
         const timer = setInterval(() => {
-            shown = Math.min(100, shown + 3 + Math.floor(window.GameEngine.random() * 4));
+            shown = Math.min(100, shown + 5);
             const yea = Math.round(target * shown / 100);
             const nay = Math.round((100 - target) * shown / 100);
             const yeaEl = document.getElementById('senate-yea');
@@ -4681,7 +4963,7 @@ window.GameUI = {
     showCredits() {
         this.showModal('Credits', `
             <div style="text-align:center;color:var(--text-secondary);">
-                <h3 style="color:var(--text-primary);">Election 2028 · 2.1</h3>
+                <h3 style="color:var(--text-primary);">Election 2028 · 2.2</h3>
                 <p>A Political Strategy Game</p>
                 <p style="margin-top:16px;font-size:0.85rem;">All candidate information based on publicly documented reporting as of March 2026.</p>
                 <p style="font-size:0.85rem;">Scandals and controversies are labeled as opposition attack lines, reported criticisms, or campaign liabilities.</p>

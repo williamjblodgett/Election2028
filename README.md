@@ -6,7 +6,20 @@ A static, offline-capable political strategy game: win a nomination, fight a
 
 [Play on GitHub Pages](https://williamjblodgett.github.io/Election2028/).
 
-## The 2.1 career update
+## The 2.2 decisions and continuity update
+
+- Resume required decisions, recover a valid backup from the main menu, and
+  protect newer checkpoints when the same career is open in two tabs.
+- Local campaigning influences primary contests. Delegate allocations and final
+  ballot totals reconcile, including the election-night broadcast.
+- Read campaign and governing obligations in compact briefings. Adjust an ad
+  budget with its quote and confirmation visible together on small screens.
+- Policy, budget, diplomatic, and recovery choices follow the career through
+  reelection. An incumbent can retain or replace confirmed cabinet members.
+- The deployment uses one fingerprinted script and stylesheet. Browser checks
+  run against the packaged game, including the GitHub Pages subpath.
+
+## Career structure
 
 - Two 48-month terms, with one optional major decision each month. Maintaining
   course is valid; 3/6/12-month fast-forward stops for required business.
@@ -59,12 +72,12 @@ survives. Losing an election or being removed is still a political ending.
 
 ## Saves and offline use
 
-Version 5 stores the random stream, active screen, answered debate checkpoint,
-pending weekly choices, monthly briefings, and career history. Normal games keep
-a last-known-good backup. Iron mode provides one automatic continuity checkpoint,
-not a manual rollback. Older quarterly saves migrate to the monthly calendar;
-already separate legacy reelection saves retain an interlude. Missing history
-is not invented.
+Version 6 stores each career's checkpoint revision, simulation and polling
+random streams, active screen, answered debate checkpoint, pending choices,
+monthly briefings, and career history. Normal games keep a last-known-good
+backup. Iron mode uses one automatic continuity checkpoint. Older quarterly
+saves migrate to the monthly calendar, and separate legacy reelections retain
+their interlude.
 
 Allow the first online visit to finish downloading before going offline. All
 runtime code, country geometry, 44 portrait assets, broadcast plates, and fonts
@@ -74,11 +87,11 @@ to the device and origin; clearing site data removes local saves.
 
 ## Development and verification
 
-Node.js 22 and npm are used by CI. Install dependencies and Chromium:
+Node.js 22 and npm are used by CI. Install dependencies and the test browsers.
 
 ```sh
 npm ci
-npx playwright install chromium
+npx playwright install chromium webkit
 node tests/server.cjs
 ```
 
@@ -94,31 +107,38 @@ npm run test:careers
 npm run build
 ```
 
-On Windows, when using an already-running server:
+The tests start their own artifact server on port 4195. To use an existing
+artifact server on Windows, start it with `ELECTION_SERVE_DIST=1` and set its URL.
 
 ```powershell
 $env:ELECTION_TEST_EXTERNAL_SERVER='1'
+$env:ELECTION_TEST_URL='http://127.0.0.1:4173'
 npm run test:e2e
 npm run test:careers
 ```
 
 `PORT` selects the server port; `ELECTION_TEST_URL` selects the test base URL.
-`test:e2e` builds the runtime artifact before checking it. `test:careers` runs
+Both browser commands build the runtime artifact before checking it. Set
+`ELECTION_BROWSER=webkit` to exercise the WebKit checks. `test:careers` runs
 three longer UI-only campaigns: Democratic and Republican two-term careers, plus
 an adverse-play loss. It does not read or inject hidden game state, force election
 results, or jump calendar dates. Focused smoke tests intentionally use fixtures
 and are not represented as complete careers.
 
-`test:balance` runs 1,024 paired-seed campaigns across both parties, all modern
-nominees, two difficulties, and four legal strategies. The target win-rate bands
-are 65–80% Arcade and 40–60% Realistic, with no more than a ten-percentage-point
-spread between the four pooled strategy results. These are regression targets,
-not a promise that every matchup or party has the same odds. Detailed party and
-candidate results are retained in `reviews/balance-latest.json`.
+`test:balance` runs 1,024 campaigns with mirrored matchups across both parties,
+all modern nominees, two difficulties, and four distinct plans. The release draws
+a second 1,024-campaign sample from separate seeds. The mirrored protocol checks
+pooled difficulty (65–85% Arcade, 40–60% Realistic), party gaps (up to 15 points),
+and plan viability (65–90% Arcade, 40–70% Realistic, up to 20 points between plans).
+The earlier benchmark compared plans with more similar spending and used a
+tighter pooled spread. Both new reports show party rates, plan rates, candidate
+pairings, and nomination losses under the scripted choices. Running the suite
+locally writes `test-results/balance.json`. Set `ELECTION_BALANCE_FIRST_SEED` and
+`ELECTION_BALANCE_OUTPUT` to select another seed range and report path.
 
-GitHub Actions gates `Main` publication on unit, balance, focused browser,
+GitHub Actions gates `Main` publication on unit, balance, Chromium, WebKit,
 offline, and complete-career tests. It preserves verification artifacts, deploys
-only `dist/`, and checks the public `build-info.json` against the deployed commit.
+`dist/`, checks the public commit, and opens the shipped app in a fresh browser.
 
 ## Code boundaries
 

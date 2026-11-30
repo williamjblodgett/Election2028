@@ -216,7 +216,7 @@ window.GameConstants = {
     // ═══════════════════════════════════════════════
     EARLY_VOTE: {
         START_WEEK: 33,            // early voting opens
-        WEEKLY_BANK_PCT: 6,        // % of the electorate banked per week
+        WEEKLY_BANK_PCT: 4.5,      // % of the electorate banked per week
         MAX_BANKED_PCT: 45,        // ceiling on total early vote share
         GOTV_COST: 250000,
         GOTV_TARGET_STATES: 5,     // closest battlegrounds boosted per push

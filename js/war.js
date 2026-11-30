@@ -65,6 +65,7 @@ window.WarSystem = {
         const withUs = [], against = [];
         const targetBloc = new Set(adversary.bloc || []);
         const intimidation = adversary.strength; // big targets scare the undecided
+        const relations = window.GameEngine.state.presidency?.world?.nations || {};
 
         for (const nation of this.WORLD) {
             if (nation.id === adversary.id) continue;         // can't join itself
@@ -76,6 +77,12 @@ window.WarSystem = {
             // The bigger the target, the more even treaty allies hedge — nobody
             // rushes into a superpower war. Neutrals hesitate hardest of all.
             let score = nation.usLean + (standing - 55) * 0.8;
+            const relationship = relations[nation.id];
+            const initialRelation = window.WorldSystem?.getNation(nation.id)?.lean ?? nation.usLean;
+            if (relationship) {
+                score += (relationship.relation - initialRelation) * .6;
+                if (relationship.allied && !window.WorldSystem.getNation(nation.id)?.treaty) score += 18;
+            }
             score -= Math.max(0, intimidation - 25) * 0.7;    // everyone fears a large target
             if (Math.abs(nation.usLean) < 45) score -= intimidation * 0.25; // neutrals extra shy
             if (nation.usLean <= -40) score -= 40;            // rivals tilt against you regardless
@@ -97,14 +104,24 @@ window.WarSystem = {
         const adversary = this.getAdversary(adversaryId);
         if (!p || !adversary || p.over || (p.war&&!p.war.resolved)) return null;
 
+        const authorizations = {
+            'CONGRESSIONAL AUTHORIZATION': {cost:1, approval:1},
+            'ALLIED TREATY AUTHORITY': {cost:0, approval:0},
+            'ARTICLE II EMERGENCY AUTHORITY': {cost:0, approval:-2},
+        };
+        const selectedAuthority = authorization || 'CONGRESSIONAL AUTHORIZATION';
+        const authority = authorizations[selectedAuthority];
+        if (!initiatedByEnemy && (!authority || p.capital < authority.cost)) return null;
+        if (!initiatedByEnemy) {
+            p.capital -= authority.cost;
+            p.approval = Math.max(15, Math.min(80, p.approval + authority.approval));
+        }
         const cabinetDiplo = this._cabinetDiplomacy();
         const coalition = this.formCoalition(adversary, p.diplomaticStanding || 55, cabinetDiplo);
         const milMult = this._cabinetMilitary();
-
         const ourStrength = Math.round(this.US_BASE * milMult + this._sum(coalition.withUs));
         const enemyStrength = Math.round(adversary.strength + (adversary.blocStrength || 0) + this._sum(coalition.against));
         const ratio = ourStrength / (ourStrength + enemyStrength);
-
         p.war = {
             id:`war_${p.term}_${p.month||1}_${adversaryId}`,term:p.term,
             adversaryId, adversary: { name: adversary.name, flag: adversary.flag, nuclear: adversary.nuclear, size: adversary.size },
@@ -114,7 +131,7 @@ window.WarSystem = {
             momentum: Math.round(30 + ratio * 40),  // seed 30–70 from the balance of power
             round: 0, casualties: 0, escalations: 0,
             posture: null, initiatedByEnemy: !!initiatedByEnemy,
-            authorization: initiatedByEnemy ? 'ARTICLE II SELF-DEFENSE' : (authorization || 'CONGRESSIONAL AUTHORIZATION'),
+            authorization: initiatedByEnemy ? 'ARTICLE II SELF-DEFENSE' : selectedAuthority,
             objective: initiatedByEnemy ? 'DEFEND THE UNITED STATES AND ALLIES' : 'COMPEL WITHDRAWAL AND RESTORE DETERRENCE',
             projectedDuration:'3–12 months',
             intelligenceConfidence:65, forceCommitment:'CONVENTIONAL',
@@ -231,7 +248,7 @@ window.WarSystem = {
         p.warLog.push({ id:war.id,started:war.started,term:war.term,adversaryId:war.adversaryId, adversary: adversary.name, outcome, label: r.label, round: war.round, casualties: war.casualties, cost:war.cost, authorization:war.authorization, objective:war.objective, initiatedByEnemy:war.initiatedByEnemy });
         if (window.CareerSystem) {
             const career = window.CareerSystem.ensure(window.GameEngine.state);
-            career.wars.push({ id:war.id,started:war.started,adversaryId:war.adversaryId, adversary:adversary.name, outcome, casualties:war.casualties, cost:war.cost, authorization:war.authorization, objective:war.objective, initiatedByEnemy:war.initiatedByEnemy, term:p.term });
+            career.wars.push({ id:war.id,started:war.started,ended:war.ended,adversaryId:war.adversaryId, adversary:adversary.name, outcome, casualties:war.casualties, cost:war.cost, authorization:war.authorization, objective:war.objective,revisedObjective:war.revisedObjective,initiatedByEnemy:war.initiatedByEnemy, term:war.term,endedTerm:p.term });
             window.CareerSystem.record('war_outcome', career.wars[career.wars.length - 1]);
         }
         p.log.push(`The ${adversary.name} war ends: ${r.label} (${war.round} months, ${war.casualties}k casualties).`);

@@ -203,7 +203,8 @@ window.PresidencySystem = {
         const s=p.signature;if(!s) return false;
         if(s.id==='balance') return (p.fiscal.balancedMonths||0)>=12;
         if(s.id==='peacedeal') return !this.atWar() && p.diplomaticStanding>=80;
-        const delivered=(p.policies||[]).some(x=>x.effectsApplied && (s.id==='moonshot'?x.issue==='Healthcare':['Technology','Infrastructure'].includes(x.issue)));
+        const delivered=(p.policies||[]).some(x=>x.effectsApplied && (x.term || 1) === p.term &&
+            (s.id==='moonshot'?x.issue==='Healthcare':['Technology','Infrastructure'].includes(x.issue)));
         return delivered && (s.fundedMonths||0)>=18 && (s.id==='moonshot'?p.institutions.health:p.institutions.infrastructure)>=65;
     },
 
@@ -268,8 +269,9 @@ window.PresidencySystem = {
         if (!gs.transition && gs.incumbentSeed && career?.countrySnapshot?.transition) {
             gs.transition = window.CareerSystem.clone(career.countrySnapshot.transition);
         }
-        const results = (window.GameUI && window.GameUI._lastResults) || { nationalPopularVote: { player: 51, opponent: 47 }, playerEV: 290 };
-        const margin = results.nationalPopularVote.player - results.nationalPopularVote.opponent;
+        const results = gs.electionResult || window.GameUI?._lastResults;
+        const popularVote = results?.nationalPopularVote || {player:51, opponent:47};
+        const margin = popularVote.player - popularVote.opponent;
         const t = gs.transition || { senateSeats: 51, capital: 5 };
         const term = gs.incumbentSeed ? (gs.incumbentSeed.term || 1) + 1 : 1;
         gs.presidency = {
@@ -312,7 +314,7 @@ window.PresidencySystem = {
             pendingEvent: null,
             midtermsDone: false,
             legacyPoints: 0,
-            log: [`Sworn in with ${Math.round(results.nationalPopularVote.player)}% of the vote.`],
+            log: [`Sworn in with ${Math.round(popularVote.player)}% of the vote.`],
             over: false,
         };
         if (term >= 2 && career && career.countrySnapshot) {
@@ -327,17 +329,14 @@ window.PresidencySystem = {
             gs.presidency.budgetYears = [];
             gs.presidency.surpriseWarDone = false;
             gs.presidency.signature = null;
+            gs.presidency.fiscal.balancedMonths = 0;
         }
+        window.Simulation?.ensure(gs.presidency);
+        window.Simulation?.refreshBudget(gs.presidency);
         return gs.presidency;
     },
 
-    quarterLabel(q) {
-        const p = window.GameEngine.state.presidency;
-        const baseYear = 2029 + ((p && p.term ? p.term : 1) - 1) * 4;
-        const year = baseYear + Math.floor((q - 1) / 4);
-        const season = ['WINTER', 'SPRING', 'SUMMER', 'FALL'][(q - 1) % 4];
-        return `YEAR ${Math.floor((q - 1) / 4) + 1} · ${season} ${year}`;
-    },
+    quarterLabel() { return window.Simulation.label(); },
 
     availableBills() {
         const p = window.GameEngine.state.presidency;
@@ -355,10 +354,15 @@ window.PresidencySystem = {
 
     _billSupport(bill, extraCapital) {
         const p = window.GameEngine.state.presidency;
-        let odds = 40 + (p.congress.senateSeats - 50) * 4 + (p.congress.houseMajority ? 15 : -20)
+        const issueFaction = {Infrastructure:'moderates', Healthcare:'progressives',
+            Taxes:'conservatives', Technology:'institutionalists', Immigration:'populists'};
+        const support = p.congress.factions?.[issueFaction[bill.issue]] ?? 50;
+        const houseSeats = p.congress.houseSeats ?? (p.congress.houseMajority ? 224 : 211);
+        const houseSupport = Math.max(-7, Math.min(7, (houseSeats - 218) * .25));
+        let odds = 40 + (p.congress.senateSeats - 50) * 4 + (p.congress.houseMajority ? 15 : -20) + houseSupport
             + (extraCapital || 0) * 8 + (bill.bipartisan ? 15 : 0)
             + (p.approval >= 55 ? 8 : p.approval < 45 ? -8 : 0)
-            + this.cabinetEffects().billBonus;
+            + this.cabinetEffects().billBonus + (support - 50) * .2;
         return Math.max(5, Math.min(95, Math.round(odds)));
     },
 
@@ -403,10 +407,16 @@ window.PresidencySystem = {
             result = { type, bill, odds, passed, house, senate };
             if (passed) {
                 p.enacted.push({ id: bill.id, name: bill.name, legacy: bill.legacy, quarter: p.quarter });
-                p.policies = p.policies || [];
-                p.policies.push({ id:bill.id, name:bill.name, issue:bill.issue, term:p.term, implementation:15, target:100, status:'ROLLING OUT', effectsApplied:false });
+                const deliveryEffects = {
+                    gdp:bill.effects.gdp,
+                    inflation:bill.effects.inflation,
+                    infrastructure:['Infrastructure','Climate','Technology'].includes(bill.issue) ? 5 : 0,
+                    health:bill.issue === 'Healthcare' ? 8 : 0,
+                };
+                p.policies.push({id:bill.id, name:bill.name, issue:bill.issue, term:p.term,
+                    implementation:15, target:100, status:'ROLLING OUT', effectsApplied:false, deliveryEffects});
                 p.legacyPoints += bill.legacy;
-                this._applyEffects(bill.effects);
+                this._applyEffects({approval:bill.effects.approval, capital:bill.effects.capital});
                 // Bills cost money — the spend lands on the national debt
                 if (p.fiscal && typeof bill.spend === 'number') {
                     p.fiscal.policyAnnual=(p.fiscal.policyAnnual||0)+bill.spend*.1;
@@ -450,6 +460,8 @@ window.PresidencySystem = {
             p.approval = Math.min(75, p.approval + gain);
             p.crisisShield = true;
             p.diplomaticStanding = Math.min(100, (p.diplomaticStanding || 55) + 8);
+            p.world.globalTension = Math.max(0, p.world.globalTension - 3);
+            window.WorldSystem.recomputeDefcon(p.world);
             p.log.push(`World tour — approval +${gain}, standing with allies up.`);
             result = { type, gain };
         } else if (type === 'declarewar') {
@@ -494,107 +506,31 @@ window.PresidencySystem = {
             p.stability.score = Math.min(100, p.stability.score + move.stability);
             p.institutions.infrastructure = Math.min(100, p.institutions.infrastructure + move.infrastructure);
             p.institutions.health = Math.min(100, p.institutions.health + move.health);
+            if (type === 'continuity') p.institutions.continuity = Math.min(100, p.institutions.continuity + 9);
             p.log.push(move.text);
             result = { type, move };
         }
         if(!result) return null;
+        window.Simulation.refreshBudget(p);
+        if (result.type === 'bill') {
+            window.Simulation.receipt(p, result.passed ? 'Bill enacted' : 'Bill failed',
+                `${result.bill.name} · House ${result.house}/435 · Senate ${result.senate}/100 · projected ${result.odds}%`);
+        }
         p.acted = true;
         if (window.CareerSystem) window.CareerSystem.record('governing_action',{action:type,month:p.month,payload:payload || {},result});
         if (window.SaveStore) window.SaveStore.save();
         return result;
     },
 
-    /** Close the quarter: stage the event (crisis/opportunity/SCOTUS) or advance. */
-    endQuarter() {
-        const p = window.GameEngine.state.presidency;
-        if (!p || !p.acted || p.over || p.pendingEvent) return null;
-
-        // Active war dominates the quarter — fight a round or seal the peace
-        if (p.war && !p.war.resolved) {
-            const posture = p.pendingPosture || 'hold';
-            p.pendingPosture = null;
-            const res = posture === 'negotiate'
-                ? window.WarSystem.negotiate()
-                : window.WarSystem.fightRound(posture);
-            p.pendingEvent = { kind: 'warbattle', result: res };
-            return p.pendingEvent;
-        }
-
-        // Impeachment: House lost + a festering scandal → the trial comes first
-        if (!p.impeached && p.congress && !p.congress.houseMajority && this._impeachmentTriggered()) {
-            p.pendingEvent = { kind: 'impeachment' };
-            return p.pendingEvent;
-        }
-
-        // SCOTUS vacancies land in fixed windows
-        if ((p.quarter === 5 || p.quarter === 11) && p.scotus.length < 2) {
-            p.pendingEvent = { kind: 'scotus' };
-            return p.pendingEvent;
-        }
-
-        // Annual State of the Union addresses (year-in-review)
-        if ((p.quarter === 4 || p.quarter === 8 || p.quarter === 12) && !p.sotuHistory.some(s => s.quarter === p.quarter)) {
-            p.pendingEvent = { kind: 'sotu' };
-            return p.pendingEvent;
-        }
-
-        // Appropriations / debt-ceiling fights (only when not already shut down)
-        if (p.fiscal && !p.fiscal.shutdown && [2, 6, 10, 14].includes(p.quarter) && !(p.budgetYears || []).includes(p.quarter)) {
-            p.budgetYears = (p.budgetYears || []).concat(p.quarter);
-            p.pendingEvent = { kind: 'budget' };
-            return p.pendingEvent;
-        }
-
-        // Surprise attack: once per term, an adversary may declare war on YOU
-        if (!p.surpriseWarDone && !p.war && p.quarter >= 3 && p.quarter <= 13 && window.GameEngine.random() < 0.14) {
-            p.surpriseWarDone = true;
-            const pool = window.WarSystem.ADVERSARIES.filter(a => a.strength <= 40);
-            const foe = pool[Math.floor(window.GameEngine.random() * pool.length)];
-            window.WarSystem.declare(foe.id, true);
-            p.pendingEvent = { kind: 'surprisewar', adversaryId: foe.id };
-            return p.pendingEvent;
-        }
-
-        // A scandal may break — how loyal your cabinet is and how you've governed
-        // drive the odds
-        const scandalPool = this.PRES_SCANDALS.filter(s => !(p.scandals || []).some(x => x.id === s.id));
-        if (scandalPool.length && window.GameEngine.random() < this._scandalRisk()) {
-            const s = scandalPool[Math.floor(window.GameEngine.random() * scandalPool.length)];
-            p.pendingEvent = { kind: 'scandal', id: s.id };
-            return p.pendingEvent;
-        }
-
-        const roll = window.GameEngine.random();
-        if (roll < 0.5) {
-            const eff = this.cabinetEffects();
-            const pool = this.CRISES.filter(c => !p.crisisLog.some(l => l.id === c.id))
-                .filter(c => c.id !== 'leaks' || eff.leakRisk);
-            const crisis = pool[Math.floor(window.GameEngine.random() * pool.length)] || this.CRISES[Math.floor(window.GameEngine.random() * this.CRISES.length)];
-            const prior = p.crisisLog.filter(l => l.id === crisis.id);
-            p.pendingEvent = {
-                kind:'crisis', id:crisis.id, recurrence:prior.length,
-                sequelText:prior.length ? `This is a sequel to the ${crisis.title.replace(/^[^ ]+ /, '')} your administration faced before. Voters will compare this response with the last one.` : null,
-            };
-            return p.pendingEvent;
-        }
-        if (roll < 0.75) {
-            const opp = this.OPPORTUNITIES[Math.floor(window.GameEngine.random() * this.OPPORTUNITIES.length)];
-            this._applyEffects(opp.effects);
-            p.legacyPoints += 2;
-            p.log.push(opp.title.replace(/^[^ ]+ /, '') + ' — a good week.');
-            p.pendingEvent = { kind: 'opportunity', id: opp.id };
-            return p.pendingEvent;
-        }
-        p.pendingEvent = { kind: 'quiet' };
-        return p.pendingEvent;
-    },
+    endQuarter() { return window.Simulation.endMonth(); },
 
     resolveCrisis(choiceIndex) {
         const p = window.GameEngine.state.presidency;
         if (!p.pendingEvent || p.pendingEvent.kind !== 'crisis') return null;
         const crisis = this.CRISES.find(c => c.id === p.pendingEvent.id);
-        const choice = crisis.choices[choiceIndex];
-        let odds = choice.odds + (p.crisisShield ? 0.12 : 0) + this.cabinetEffects().crisisBonus;
+        const choice = crisis?.choices[choiceIndex];
+        if (!choice) return null;
+        const odds = this.crisisOdds(p, choice);
         p.crisisShield = false;
         const success = window.GameEngine.random() < odds;
         this._applyEffects(success ? choice.good : choice.bad);
@@ -606,9 +542,15 @@ window.PresidencySystem = {
             window.CareerSystem.record('crisis_response', { crisisId:crisis.id, title:crisis.title, choice:choice.text, success });
         }
         p.log.push(`${crisis.title}: ${success ? 'handled' : 'botched'} (${choice.tag}).`);
+        const effects = success ? choice.good : choice.bad;
+        const impact = Object.entries(effects).filter(([,delta])=>delta).map(([key,delta])=>`${key === 'gdp' ? 'GDP growth' : key} ${delta > 0 ? '+' : ''}${delta}`).join(' · ');
+        window.Simulation.receipt(p, success ? 'Crisis contained' : 'Crisis escalated', `${crisis.title} · ${impact || 'No immediate indicator changes'}`);
         p.pendingEvent = null;
         this._advance();
         return { crisis, choice, success };
+    },
+    crisisOdds(p, choice) {
+        return Math.min(1, Math.max(0, choice.odds + (p.crisisShield ? .12 : 0) + this.cabinetEffects().crisisBonus));
     },
 
     appointJustice(pickIndex) {
@@ -620,6 +562,7 @@ window.PresidencySystem = {
             { name: 'the historic first', desc: 'A barrier-breaking nominee the country will remember. Moderate fight.', controversy: 45, legacy: 9 },
         ];
         const pick = picks[pickIndex];
+        if (!pick) return null;
         const defections = Math.max(0, Math.round((pick.controversy - 40) / 12)) + Math.floor(window.GameEngine.random() * 3);
         const votesFor = Math.max(0, Math.min(100, p.congress.senateSeats - defections + Math.max(0, Math.round((60 - pick.controversy) / 15))));
         const confirmed = votesFor >= 50;
@@ -633,43 +576,68 @@ window.PresidencySystem = {
             p.legacyPoints -= 3;
             p.log.push(`Supreme Court nominee rejected, ${votesFor}–${100 - votesFor}.`);
         }
+        window.Simulation.receipt(p, confirmed ? 'Justice confirmed' : 'Judicial nomination rejected',
+            `${pick.name} · Senate ${votesFor}–${100 - votesFor}`);
         p.pendingEvent = null;
         this._advance();
         return { pick, confirmed, votesFor, votesAgainst: 100 - votesFor };
     },
 
     BUDGET_CHOICES: [
-        { id:'reform', label:'Negotiate a funded fiscal reform', tag:'−2⭐ · REVENUE +2 / SPENDING −2', desc:'Raise recurring revenue and trim domestic spending. Approval falls three points; each annual deal improves the balance by four GDP points.' },
-        { id: 'clean', label: 'Pass a clean budget', tag: 'NEEDS THE HOUSE', desc: 'Fund the government on time. Easy with your majority — a coin flip without it.' },
-        { id: 'concede', label: 'Raise the ceiling with concessions', tag: '−2⭐ · DEBT +6', desc: 'Cut the deal, avoid the cliff. Safe, but the other side extracts its pound of flesh.' },
-        { id: 'brink', label: 'Brinkmanship — refuse to blink', tag: 'HIGH RISK / HIGH REWARD', desc: 'Dare them to shut it down. Win the staredown for a boost — or trigger the shutdown yourself.' },
+        {id:'reform', label:'Negotiate a funded fiscal reform', desc:'Raise recurring revenue and trim domestic spending. The compromise uses political capital and costs three approval points.'},
+        {id:'clean', label:'Pass a clean budget', desc:'Preserve existing taxes and programs. If it passes, services reopen and near-term borrowing adds two debt points.'},
+        {id:'concede', label:'Raise the ceiling with concessions', desc:'Guarantee funding with two approval points and six points of immediate debt.'},
+        {id:'brink', label:'Brinkmanship — refuse to blink', desc:'Success cuts borrowing and builds political capital. Failure shuts down services.'},
     ],
+    previewBudget(p, choiceIndex) {
+        const choice = this.BUDGET_CHOICES[choiceIndex];
+        if (!choice) return null;
+        const reform = choice.id === 'reform';
+        const clean = choice.id === 'clean';
+        const concede = choice.id === 'concede';
+        const capital = reform ? (p.congress.houseMajority ? 2 : 3) : concede ? 2 : 0;
+        const chance = reform || concede ? 1 : Math.min(.95, Math.max(.1,
+            clean ? (p.congress.houseMajority ? .85 : .4) + (p.congress.senateSeats - 50) * .01
+                : .55 + (p.congress.houseMajority ? .06 : -.06) + (p.approval - 50) * .005));
+        const debtDelta = clean ? 2 : concede ? 6 : reform ? 0 : -2;
+        const revenueAdjustment = (p.fiscal.revenueAdjustment || 0) + (reform ? 2 : 0);
+        const spendingAdjustment = Math.max(-4, (p.fiscal.spendingAdjustment || 0) - (reform ? 2 : 0));
+        const budget = window.Simulation.calculateBudget(p, {
+            shutdown:false,
+            debt:Math.max(0, p.fiscal.debt + debtDelta),
+            revenueAdjustment,
+            spendingAdjustment,
+        });
+        return {choice, capital, chance, debtDelta, revenueAdjustment, spendingAdjustment, balance:budget.balance};
+    },
 
     resolveBudget(choiceIndex) {
         const p = window.GameEngine.state.presidency;
         if (!p.pendingEvent || p.pendingEvent.kind !== 'budget') return null;
-        const choice = this.BUDGET_CHOICES[choiceIndex];
-        if (!choice) return null;
-        if (['reform','concede'].includes(choice.id) && p.capital<2) return {ok:false,label:'NOT ENOUGH CAPITAL — NEED 2'};
-        let outcome;
-        if (choice.id==='reform') {
-            p.capital-=2; p.approval-=3;
-            p.fiscal.revenueAdjustment=(p.fiscal.revenueAdjustment||0)+2;
-            p.fiscal.spendingAdjustment=Math.max(-4,(p.fiscal.spendingAdjustment||0)-2);
-            p.fiscal.shutdown=false;
-            outcome={label:'RECURRING REVENUE AND SPENDING REFORM',good:true,shutdown:false};
-        } else if (choice.id === 'clean') {
-            const base = (p.congress.houseMajority ? 0.85 : 0.4) + (p.congress.senateSeats - 50) * 0.01;
-            if (window.GameEngine.random() < base) { p.approval = Math.min(80, p.approval + 1); p.fiscal.debt += 2; outcome = { label: 'CLEAN BUDGET PASSED', shutdown: false, good: true, debtDelta:2 }; }
-            else { p.fiscal.shutdown = true; p.approval = Math.max(15, p.approval - 3); outcome = { label: 'THE BUDGET FAILS — GOVERNMENT SHUTS DOWN', shutdown: true, good: false }; }
-        } else if (choice.id === 'concede') {
-            p.capital = Math.max(0, p.capital - 2); p.approval = Math.max(15, p.approval - 2); p.fiscal.debt += 6;
-            outcome = { label: 'CEILING RAISED — WITH CONCESSIONS', shutdown: false, good: true, debtDelta:6 };
-        } else {
-            if (window.GameEngine.random() < 0.55) { p.approval = Math.min(80, p.approval + 4); p.capital = Math.min(12, p.capital + 1); p.fiscal.debt = Math.max(40, p.fiscal.debt - 2); outcome = { label: 'YOU WON THE STAREDOWN', shutdown: false, good: true, debtDelta:-2 }; }
-            else { p.fiscal.shutdown = true; p.approval = Math.max(15, p.approval - 4); outcome = { label: 'BRINKMANSHIP BACKFIRES — GOVERNMENT SHUTS DOWN', shutdown: true, good: false }; }
+        const quote = this.previewBudget(p, choiceIndex);
+        if (!quote) return null;
+        const {choice, capital, chance} = quote;
+        if (p.capital < capital) return {ok:false,label:`NOT ENOUGH CAPITAL — NEED ${capital}`};
+        const good = chance >= 1 || window.GameEngine.random() < chance;
+        const labels = {reform:'RECURRING REVENUE AND SPENDING REFORM', clean:'CLEAN BUDGET PASSED',
+            concede:'CEILING RAISED WITH CONCESSIONS', brink:'YOU WON THE STAREDOWN'};
+        const label = good ? labels[choice.id] : 'BUDGET FAILED — GOVERNMENT SHUTS DOWN';
+        const approval = good ? {reform:-3, clean:1, concede:-2, brink:4}[choice.id] : choice.id==='brink' ? -4 : -3;
+        const beforeDebt = p.fiscal.debt;
+        p.capital = Math.min(12, p.capital - capital + (good && choice.id === 'brink' ? 1 : 0));
+        p.approval = Math.max(15, Math.min(80, p.approval + approval));
+        p.fiscal.shutdown = !good;
+        if (good) {
+            p.fiscal.revenueAdjustment = quote.revenueAdjustment;
+            p.fiscal.spendingAdjustment = quote.spendingAdjustment;
+            p.fiscal.debt = Math.max(0, beforeDebt + quote.debtDelta);
         }
-        if (window.CareerSystem && outcome.debtDelta) window.CareerSystem.fiscalEntry(`Budget: ${outcome.label}`, outcome.debtDelta, choice.desc);
+        const outcome = {ok:true, label, good, shutdown:p.fiscal.shutdown, debtDelta:p.fiscal.debt - beforeDebt};
+        window.Simulation.refreshBudget(p);
+        window.CareerSystem.fiscalEntry(`Budget: ${label}`, outcome.debtDelta, choice.desc, {
+            choice:choice.id, budget:{...p.fiscal.budget}, capital,
+        });
+        window.Simulation.receipt(p, label, `Annualized balance ${p.fiscal.budget.balance.toFixed(1)}% of GDP · approval ${approval >= 0 ? '+' : ''}${approval}`);
         p.log.push(`Budget fight: ${outcome.label}.`);
         p.pendingEvent = null;
         this._advance();
@@ -702,6 +670,7 @@ window.PresidencySystem = {
         if (!p.pendingEvent || p.pendingEvent.kind !== 'scandal') return null;
         const def = this.PRES_SCANDALS.find(s => s.id === p.pendingEvent.id);
         const resp = this.SCANDAL_RESPONSES[responseIndex];
+        if (!def || !resp) return null;
         let heat = def.base, coverup = false, note;
         if (resp.id === 'deny') {
             if (window.GameEngine.random() < 0.5) { heat = Math.round(def.base * 0.4); note = 'The denial holds — the story dies for now.'; }
@@ -723,6 +692,7 @@ window.PresidencySystem = {
             window.CareerSystem.record('scandal_response', { scandalId:def.id, title:def.title, response:resp.id, heat, coverup });
         }
         p.legacyPoints -= Math.round(heat / 12);
+        window.Simulation.receipt(p, def.title, `${note} Investigation heat: ${heat}/100.`);
         p.log.push(`Scandal: ${def.title} — ${resp.label.split(' —')[0]} (heat ${heat}).`);
         p.pendingEvent = null;
         this._advance();
@@ -741,12 +711,11 @@ window.PresidencySystem = {
         const convict = Math.max(0, Math.min(100, oppSeats + defectors));
         const removed = convict >= 67;
         if (removed) {
-            p.over = true;
             p.approval = Math.max(10, p.approval - 10);
             p.legacyPoints -= 40;
             p.removedFromOffice = true;
             p.log.push(`Convicted by the Senate, ${convict}–${100 - convict}. Removed from office.`);
-            p.legacy = this.computeLegacy();
+            window.Simulation.finishTerm('removed');
         } else {
             p.approval = Math.max(15, p.approval - 4);
             p.legacyPoints -= 8;
@@ -782,111 +751,7 @@ window.PresidencySystem = {
         return !!(p && p.war && !p.war.resolved);
     },
 
-    _advance() {
-        const p = window.GameEngine.state.presidency;
-        if (p.over) { if (window.GameUI) window.GameUI.autoSave(); return; }
-
-        this._ensureLivingState(p);
-        this._runMonthlyPulses(p);
-
-        // EO court challenges: each standing order has a small strike chance per quarter
-        for (const eo of p.eos) {
-            if (!eo.struck && window.GameEngine.random() < 0.08) {
-                eo.struck = true;
-                p.approval = Math.max(20, p.approval - 2);
-                p.legacyPoints -= 3;
-                p.log.push(`Courts strike down ${eo.name}.`);
-            }
-        }
-
-        // Economy random walk (a strong Treasury secretary tilts the drift)
-        const e = p.economy;
-        e.gdp = Math.round((e.gdp + (window.GameEngine.random() - 0.48) * 0.6 + this.cabinetEffects().econBias) * 10) / 10;
-        e.unemployment = Math.max(2.5, Math.round((e.unemployment + (window.GameEngine.random() - 0.5) * 0.4 - (e.gdp > 2.5 ? 0.1 : -0.1)) * 10) / 10);
-        e.inflation = Math.max(0.5, Math.round((e.inflation + (window.GameEngine.random() - 0.5) * 0.5) * 10) / 10);
-
-        // Debt servicing: strong growth shrinks the debt, weak growth grows it,
-        // and a big debt load feeds inflation and drags output. A shutdown bleeds
-        // approval every quarter until it is reopened.
-        if (p.fiscal) {
-            const drift = 1.2 - (e.gdp - 2) * 0.5;
-            p.fiscal.debt = Math.max(40, Math.round((p.fiscal.debt + drift) * 10) / 10);
-            p.fiscal.deficit = Math.round(drift * 10) / 10;
-            const enactedSpend = p.enacted.reduce((sum, law) => {
-                const def = this.BILLS.find(b => b.id === law.id);
-                return sum + (def && def.spend > 0 ? def.spend * .025 : 0);
-            }, 0);
-            const budget = {
-                revenue:Math.round((18 + Math.max(-1, e.gdp) * .45) * 10) / 10,
-                mandatory:14.5,
-                domestic:Math.round((5.5 + enactedSpend) * 10) / 10,
-                defense:Math.round((3.4 + (this.atWar() ? 1.2 : 0)) * 10) / 10,
-                debtService:Math.round((p.fiscal.debt * .026) * 10) / 10,
-                emergency:Math.round(((p.fiscal.shutdown ? .4 : 0) + (p.collapse.active ? 1.5 : 0)) * 10) / 10,
-            };
-            budget.balance = Math.round((budget.revenue - budget.mandatory - budget.domestic - budget.defense - budget.debtService - budget.emergency) * 10) / 10;
-            p.fiscal.budget = budget;
-            if (window.CareerSystem) window.CareerSystem.fiscalEntry('Quarterly operations and debt service', drift, `Growth ${e.gdp.toFixed(1)}%; debt service and automatic spending`);
-            if (p.fiscal.debt > 125) e.inflation = Math.round((e.inflation + 0.15) * 10) / 10;
-            if (p.fiscal.debt > 150) e.gdp = Math.round((e.gdp - 0.15) * 10) / 10;
-            if (p.fiscal.shutdown) { p.approval = Math.max(15, p.approval - 3); p.fiscal.shutdownQuarters = (p.fiscal.shutdownQuarters || 0) + 1; }
-        }
-
-        // Scandal heat cools over time — unless it's a cover-up, which grows.
-        // Hot scandals drag approval every quarter they stay in the headlines.
-        for (const s of (p.scandals || [])) {
-            if (s.coverup && s.heat > 12) s.heat = Math.min(100, s.heat + 8);
-            else s.heat = Math.max(0, s.heat - 14);
-            if (s.heat >= 50) p.approval = Math.max(15, p.approval - 2);
-        }
-
-        // Approval gravitates toward economy-driven fundamentals
-        const target = 47 + e.gdp * 3 - Math.max(0, e.inflation - 2.5) * 3 - Math.max(0, e.unemployment - 4) * 2;
-        p.approval = Math.round(Math.max(20, Math.min(75, p.approval + (target - p.approval) * 0.25)));
-
-        // Capital regenerates slowly when popular
-        if (p.approval >= 52 && p.capital < 12) p.capital += 1;
-
-        p.quarter += 1;
-        p.acted = false;
-
-        // Midterms close out year two
-        if (p.quarter === 9 && !p.midtermsDone) {
-            p.midtermsDone = true;
-            let verdict;
-            if (p.approval >= 52) {
-                p.congress.senateSeats = Math.min(60, p.congress.senateSeats + 1);
-                verdict = { tier: 'HELD THE LINE', text: 'You defied midterm gravity. Both chambers hold; the agenda lives.', seats: '+1 Senate' };
-            } else if (p.approval >= 45) {
-                p.congress.senateSeats = Math.max(42, p.congress.senateSeats - 2);
-                p.congress.houseMajority = false;
-                verdict = { tier: 'A ROUGH NIGHT', text: 'The House flips and the Senate tightens. Everything gets harder now.', seats: '−2 Senate, House lost' };
-            } else {
-                p.congress.senateSeats = Math.max(40, p.congress.senateSeats - 4);
-                p.congress.houseMajority = false;
-                p.capital = Math.max(0, p.capital - 2);
-                verdict = { tier: 'SHELLACKING', text: 'A wave election against you. The second half of the term is survival.', seats: '−4 Senate, House lost' };
-            }
-            p.midtermVerdict = verdict;
-            p.log.push(`Midterms: ${verdict.tier} (${verdict.seats}).`);
-            if (p.term >= 2) {
-                p.timeline.push({ season:p.quarter, kind:'succession', text:'The vice president and senior cabinet figures begin positioning for the 2036 succession.' });
-                p.log.push('Lame-duck politics begin: allies weigh your legacy against their own 2036 ambitions.');
-            }
-        }
-        if (p.term >= 2 && p.quarter === 13) {
-            p.timeline.push({ season:p.quarter, kind:'legacy', text:'The administration pivots from reelection politics to succession and legacy.' });
-            p.capital = Math.max(0, p.capital - 1);
-            p.log.push('Final-year leverage fades as Congress and the cabinet look beyond your presidency.');
-        }
-
-        if (p.quarter > 16) {
-            p.over = true;
-            if (window.CareerSystem) window.CareerSystem.closeTerm(p);
-            p.legacy = this.computeLegacy();
-        }
-        if (window.GameUI) window.GameUI.autoSave();
-    },
+    _advance() { return window.Simulation.completeMonth(); },
 
     _ensureLivingState(p) {
         p.population = typeof p.population === 'number' ? p.population : 335;
@@ -918,14 +783,24 @@ window.PresidencySystem = {
             // Laws take time to become real. Competent departments accelerate
             // delivery while damaged institutions slow every promise down.
             for (const policy of p.policies) {
-                if (policy.implementation >= policy.target) continue;
+                if (policy.effectsApplied) continue;
+                const post = {Infrastructure:'energy', Climate:'energy', Healthcare:'hhs', Technology:'energy', Taxes:'treasury'}[policy.issue] || 'chief';
+                const lead = p.administration.members?.[post];
+                const competence = lead?.status === 'ACTIVE' ? lead.competence : 65;
                 const capacity = (p.institutions.infrastructure + p.institutions.trust) / 200;
-                policy.implementation = Math.min(policy.target, Math.round(policy.implementation + 4 + capacity * 5));
+                const speed = Math.max(1, 4 + capacity * 5 + (competence - 65) / 15 - (p.fiscal.shutdown ? 3 : 0));
+                policy.implementation = Math.min(policy.target, Math.round(policy.implementation + speed));
                 if (policy.implementation >= policy.target && !policy.effectsApplied) {
                     policy.effectsApplied = true; policy.status = 'DELIVERED';
+                    const effects = policy.deliveryEffects || {};
+                    this._applyEffects(effects);
+                    p.institutions.infrastructure = Math.min(100, p.institutions.infrastructure + (effects.infrastructure || 0));
+                    p.institutions.health = Math.min(100, p.institutions.health + (effects.health || 0));
                     p.approval = Math.min(80, p.approval + 2);
                     p.legacyPoints += 3;
                     p.timeline.push({ season:p.quarter, kind:'policy', text:`${policy.name} reaches full implementation.` });
+                    window.CareerSystem.record('policy_delivered',{policyId:policy.id,title:policy.name,effects});
+                    window.Simulation.receipt(p, 'Policy delivered', policy.name);
                 }
             }
 
@@ -964,11 +839,12 @@ window.PresidencySystem = {
         if (p.war && !p.war.resolved) stabilityDrift -= 1.5;
         if (p.institutions.trust < 30) stabilityDrift -= 1;
         p.stability.score = Math.max(0, Math.min(100, Math.round((p.stability.score + stabilityDrift*count/3) * 10) / 10));
-        this._updateStabilityTier(p);
-
+        if (p.stability.score < 30) {
+            p.institutions.continuity = Math.max(0, p.institutions.continuity - (p.stability.score < 18 ? 3 : 1) * count);
+        }
         if (p.collapse.active) {
             p.collapse.seasons += count/3;
-            p.stability.score = Math.max(0, p.stability.score - 2*count/3);
+            p.stability.score = Math.max(0, Math.round((p.stability.score - 2*count/3) * 10) / 10);
             if (p.collapse.recovery >= 60 && p.stability.score >= 35 && p.institutions.infrastructure >= 45) {
                 p.collapse.active = false;
                 p.legacyPoints += 18;
@@ -978,6 +854,7 @@ window.PresidencySystem = {
             p.collapse.active = true;
             p.log.push('Federal continuity fails across multiple regions. The collapse phase begins.');
         }
+        this._updateStabilityTier(p);
     },
 
     _updateStabilityTier(p) {

@@ -79,20 +79,30 @@ window.DebateRound = {
         ctx.answered=true;
         ctx.lastAnswer={questionId:q.id,index,playerScore,opponentScore,verdict,consistency,preparation,opponentText:line.text,
             winner,reaction:pool[Math.floor(window.GameEngine.random('presentation')*pool.length)]};
-        if(response.pledge) {
-            const career=window.CareerSystem.ensure(gs), pledge=response.pledge;
-            if(!career.promises.some(p=>p.id===pledge.id)) career.promises.push({...pledge,term:gs.isIncumbentRun?2:1,status:'ACTIVE',madeWeek:gs.week,source:q.id});
+        if (response.pledge) {
+            const pledge = window.CareerSystem.makePledge(gs, response.pledge, q);
+            ctx.lastAnswer.pledge = pledge ? { name:pledge.name, dueMonth:pledge.dueMonth, term:pledge.term } : null;
         }
         const follow=this.followUp(q,response,ctx);
         if(follow) {
             ctx.questions.splice(ctx.idx+1,0,follow);ctx.followUps=(ctx.followUps||0)+1;
             window.CareerSystem.ensure(gs).usedQuestionIds.push(follow.id);
         }
-        window.CareerSystem.record('debate_answer',{questionId:q.id,responseId:response.id||index,text:response.text,verdict});
+        window.CareerSystem.record('debate_answer', { questionId:q.id, responseId:response.id ?? index,
+            title:q.topic, question:q.question, text:response.text, verdict, evidence:q.evidence,
+            policyId:q.evidence?.policyId, promiseId:response.pledge?.id });
         return ctx.lastAnswer;
     },
     recordRebuttal(question, verdict) {
         const issue = question.family || '';
+        if (question.evidence?.category === 'policy') {
+            const name = question.evidence.policyName;
+            const status = question.policyStatus;
+            if (verdict === 'SUPPORTED') return `We can verify that ${name.toLowerCase()} is ${status.toLowerCase()}. Which other programs should bear the cost if you speed it up or expand it?`;
+            if (verdict === 'CONTRADICTED') return `The department’s report on ${name} is part of the public record. A denial leaves the families relying on the program without an answer.`;
+            if (verdict === 'MISLEADING') return `An authorization vote tells us what Congress intended. The later funding and delivery figures for ${name} tell us what your administration did.`;
+            return `The next appropriation for ${name} needs a funding source and an oversight schedule. A new campaign commitment cannot verify the old results.`;
+        }
         const response = {
             SUPPORTED: 'We agree on the record. Voters need to know what will change this time.',
             CONTRADICTED: 'That denial conflicts with the record. I am asking you to correct it.',
@@ -113,6 +123,7 @@ window.DebateRound = {
         const costly=!!challenge && response.riskLevel !== 'safe';
         const needsEvidence=['CONTRADICTED','MISLEADING','UNVERIFIABLE'].includes(fact);
         if(!costly && !needsEvidence) return null;
+        if (q.evidence?.category === 'policy') return this.policyFollowUp(q, response, id, fact);
         if(fact) {
             const round=Number(q.id.match(/_(\d+)$/)?.[1]||0);
             const follow=['Which part of that baseline will you formally correct before asking voters for another mandate?', 'What funding will you stop or redirect if the proposed correction misses its first public review?', 'Will you allow independent reviewers to recommend ending the policy, even if that undermines your legacy?'][round%3];
@@ -131,6 +142,25 @@ window.DebateRound = {
                 {text:`I will ${challenge[2]}. I will campaign publicly for that choice, but persuasion is not a funding source and Congress may still refuse.`,effects:{policy:1,authenticity:4,press:1,donors:-2,base:8,viral:7,suburban:-1},riskLevel:'risky'},
                 {text:`First I will ${challenge[3]}. I will return to Congress with the evidence before requesting a larger commitment.`,effects:{policy:7,authenticity:5,press:5,donors:5,base:1,viral:0,suburban:6},riskLevel:'safe'},
             ]};
+    },
+    policyFollowUp(question, response, id, verdict) {
+        const { evidence, family, topic, policyPledge, policyStatus } = question;
+        const name = evidence.policyName;
+        const reply = text => ({ text, effects:{policy:6,authenticity:6,press:5,donors:2,base:1,viral:2,suburban:4}, riskLevel:'safe' });
+        const proposal = reply(policyPledge
+            ? `I will publish a funding and staffing schedule for ${name} and complete delivery by month ${policyPledge.dueMonth}.`
+            : `I will schedule an independent review of ${name} before Congress renews its appropriation.`);
+        if (policyPledge && !response.pledge) proposal.pledge = policyPledge;
+        return { id, family, topic:`Follow-up: ${topic}`, evidence, isFollowUp:true,
+            question: verdict === 'UNVERIFIABLE'
+                ? `You’ve proposed a future for ${name}. If the department cannot meet that schedule with its current capacity, what would you do at the first funding review?`
+                : `The report lists ${name} as ${policyStatus.toLowerCase()}. What will you put in the correction, and what action follows from it?`,
+            responses:[proposal,
+                reply(`I will release the department’s complete report on ${name} and distinguish authorized spending from delivered services.`),
+                reply(`I will ask Congress to stage payments for ${name} against independently checked milestones and explain any delay to beneficiaries.`),
+                reply(`I will request a public hearing on ${name} with the department and affected communities before changing its funding.`)
+            ]
+        };
     },
     complete(ctx) {
         if(ctx.completed) return ctx.completed;

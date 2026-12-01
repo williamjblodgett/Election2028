@@ -142,6 +142,11 @@
             [...usedIds].filter(id=>id.startsWith(`incumbent_${a.family}_`)).length-
             [...usedIds].filter(id=>id.startsWith(`incumbent_${b.family}_`)).length);
         const records=byFamily.slice(0,recordSlots);
+        // Keep the highest-priority record slot and surface one specific law in
+        // the other before repeating a policy that voters already heard about.
+        const heardPolicy = [...usedIds].some(id => id.startsWith('incumbent_record_policy_'));
+        const policy = !heardPolicy && byFamily.find(q => q.evidence?.category === 'policy');
+        if (policy && records.length > 1 && !records.includes(policy)) records[1] = policy;
         if (records.length<recordSlots) records.push(...recordQuestions.filter(q=>!records.includes(q)).slice(0,recordSlots-records.length));
         const selected = [...records, ...available.slice(0, needed - recordSlots)];
         if (gs) {

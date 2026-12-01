@@ -19,7 +19,7 @@ window.NarrativeDirector = {
             ['A rival offers an endorsement','The endorsement comes with a request for convention influence.', ['Offer a transparent platform committee role','base',3],['Decline the bargain and make a direct appeal to voters','persuasion',3]],
             ['The convention test','Volunteers compare your final platform with the original agreement.', ['Publish the negotiated commitments and who will implement them','base',4],['Prioritize message unity over a detailed public agreement','persuasion',2]],
         ]},
-        {id:'delivery_failure',title:'A law is not a delivered result',phase:'presidency',gap:3,eligible:(gs,p)=>p.policies.some(x=>!x.effectsApplied),nodes:[
+        {id:'delivery_failure',title:'A law is not a delivered result',phase:'presidency',gap:3,eligible:(gs,p)=>p.policies.some(x=>!x.effectsApplied && !x.rollout?.suspended),nodes:[
             ['Procurement falls behind','A signature program has legal authority but too few contracts in operation.', ['Assign an accountable delivery team and publish milestones','delivery',12],['Launch the announcement campaign before contracts are ready','approval',2]],
             ['The inspector finds weak controls','A review identifies procurement shortcuts and uneven access.', ['Slow the rollout to repair the controls','trust',4],['Keep the rollout moving and accept additional audit risk','trust',-3]],
             ['Governors demand flexibility','States say federal requirements are delaying implementation.', ['Allow measured waivers with shared reporting standards','delivery',10],['Retain uniform rules and add federal delivery staff','delivery',6]],
@@ -58,7 +58,7 @@ window.NarrativeDirector = {
     subjectFor(arcId, p) {
         if (arcId === 'mission_creep' && p?.war) return {id:p.war.id, name:p.war.adversary.name};
         if (arcId === 'delivery_failure') {
-            const policy = p?.policies.find(item=>!item.effectsApplied);
+            const policy = p?.policies.find(item=>!item.effectsApplied && !item.rollout?.suspended);
             if (policy) return {id:policy.id, name:policy.name || 'the public program'};
         }
         return null;
@@ -85,7 +85,12 @@ window.NarrativeDirector = {
         }
         if (arc.id === 'delivery_failure' && subject) {
             const policy = p.policies.find(item=>item.id===subject.id);
-            if (policy?.effectsApplied && entry.stage > 0) {
+            if (policy?.rollout?.suspended && !policy.effectsApplied) {
+                title = 'Congress reviews a suspended program';
+                description = `${subject.name} remains suspended. Congress requests an account of work completed and spending put on hold.`;
+                choices = [['Publish progress and revised costs before asking to resume','trust',4],
+                    ['Keep the pause in place and waive the reporting review','trust',-2]];
+            } else if (policy?.effectsApplied && entry.stage > 0) {
                 title = entry.stage === 3 ? 'The service outcome review' : 'An expansion request';
                 description = `${subject.name} reached its implementation target. Lawmakers now want evidence that the service is reaching households.`;
                 choices = [['Audit access and publish outcomes before expanding','trust',4],
@@ -141,10 +146,28 @@ window.NarrativeDirector = {
         }
         if(effect==='peace' && p.war&&!p.war.resolved) window.WarSystem.negotiate();
         if(effect==='delivery') {
-            const policy = p.policies.find(x=>!x.effectsApplied && (!subject || x.id===subject.id));
+            const policy = p.policies.find(x=>!x.effectsApplied && !x.rollout?.suspended && (!subject || x.id===subject.id));
             if (policy) policy.implementation=Math.max(0,Math.min(99,policy.implementation+value));
         }
-        if(effect==='policy_funding') p.fiscal.policyAnnual = (p.fiscal.policyAnnual || 0) + value;
+        if (effect === 'policy_funding') {
+            const policy = p.policies.find(item=>item.id === subject?.id);
+            const system = window.PresidencySystem;
+            const bill = system.BILLS.find(item=>item.id === policy?.id);
+            if (bill) {
+                policy.rollout ||= system.createRollout(bill);
+                policy.rollout.annualFunding = Math.round((policy.rollout.annualFunding + value) * 100) / 100;
+                p.fiscal.policyAnnual += value;
+                const summary = system.policySummary(p, policy);
+                window.CareerSystem.fiscalEntry(`Expansion: ${policy.name}`,0,title,{
+                    policyId:policy.id, annualFunding:summary.annualFunding, fundingDelta:value,
+                });
+                window.CareerSystem.record('policy_oversight',{
+                    policyId:policy.id,title:policy.name,choiceId:'expand',choice:choice[0],
+                    status:summary.status,annualFunding:summary.annualFunding,fundingDelta:value,
+                    implementation:summary.implementation,coverage:summary.coverage,risk:summary.risk,
+                });
+            }
+        }
         if(effect==='base') gs.campaign.enthusiasm=Math.max(0,Math.min(100,gs.campaign.enthusiasm+value));
         if(effect==='persuasion') gs.campaign.persuadableSupport=Math.max(0,Math.min(100,gs.campaign.persuadableSupport+value));
         if(effect==='cash') window.CampaignFinance.post(value,'narrative',{}, {mandatory:true});

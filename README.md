@@ -6,6 +6,22 @@ A static, offline-capable political strategy game: win a nomination, fight a
 
 [Play on GitHub Pages](https://williamjblodgett.github.io/Election2028/).
 
+## The 2.3 campaign and governing update
+
+- Primary rivals campaign in distinct states. Use the contest forecast and
+  published itineraries to allocate visits, ads, and offices. Contest results
+  show each state's delegate allocation and any convention transfers.
+- Choose a standard, accelerated, or state-partnership rollout when proposing
+  legislation. The policy desk previews recurring funding, timing, and reach.
+  Each month you can use your major action to staff, redesign, suspend, or
+  resume a program. The budget and public record reflect the chosen rollout.
+- Open the Career Record from the Oval Office, the campaign, or the legacy
+  screen. Filter election mandates, decisions, and pledge milestones by year
+  and subject. Older files show the evidence they originally recorded.
+- Incumbent debates cite dated policy and fiscal evidence. A pledge about a
+  named first-term law carries its own deadline and must be fulfilled by that
+  program. Earlier saves continue using save format 6.
+
 ## The 2.2 decisions and continuity update
 
 - Resume required decisions, recover a valid backup from the main menu, and

@@ -29,6 +29,7 @@ const ASSETS = [
   './js/opponent-campaign.js',
     './js/save-store.js',
     './js/career-system.js',
+    './js/career-view.js',
     './js/campaign-depth.js',
     './js/map-paths.js',
     './js/debate-walkout.js',

@@ -131,6 +131,7 @@ window.GameUI = {
             this.pendingEventChoices=gs.flow?.pendingEventChoices || {};
             this._lastResults=gs.electionResult;
             if (loaded.recovered) this.showToast('Recovered the previous career checkpoint.', 'success');
+            if (gs.primary?.lostNomination) { this.showPrimaryDefeat(); return; }
             if(gs.flow?.pendingWeek) {this.resumeProcessedWeek(gs.flow.pendingWeek);return;}
             if (gs.flow?.screen==='cabinet' || (gs.transition&&!gs.transition.complete)) {
                 this.showScreen('election-night'); this.renderTransition(); return;
@@ -1937,7 +1938,8 @@ window.GameUI = {
         const barClass = this.getPlayerColorClass();
 
         container.innerHTML = `
-            ${gs.isIncumbentRun ? this.renderAccountabilityDocket(gs.accountability && gs.accountability.docket) : ''}
+            <button type="button" class="btn btn-sm career-record-open" onclick="GameUI.openCareerRecord()">Career record</button>
+            ${gs.isIncumbentRun ? this.renderAccountabilityDocket(gs.accountability?.docket,true) : ''}
             <div class="week-summary">
                 <h3>📊 Campaign Dashboard — ${gs.playerCandidate.name}</h3>
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
@@ -2171,6 +2173,9 @@ window.GameUI = {
         const nextContest = window.GameEngine.upcomingPrimaryContest();
         const allocated = p.playerDelegates + p.rivals.reduce((a, r) => a + r.delegates, 0);
         const clinchPct = (cfg.DELEGATES_TO_CLINCH / cfg.TOTAL_DELEGATES) * 100;
+        const engine = window.GameEngine;
+        const forecast = nextContest ? engine.primaryForecast(nextContest) : [];
+        const stops = nextContest ? engine.primaryRivalItinerary().stops : [];
 
         const bar = [
             `<div class="delegate-fill" style="width:${(p.playerDelegates / cfg.TOTAL_DELEGATES) * 100}%;background:${gs.playerCandidate.color || 'var(--dem-blue)'};"></div>`,
@@ -2179,28 +2184,43 @@ window.GameUI = {
 
         return `
             <div class="panel-section intel-section primary-scoreboard">
-                <div class="panel-section-title">Primary Scoreboard ${p.decided ? '— NOMINEE ✓' : ''}</div>
+                <div class="panel-section-title">Nomination race${p.decided && !p.lostNomination ? ' · NOMINEE' : ''}</div>
                 <div class="delegate-bar">
                     ${bar}
                     <div class="delegate-clinch-marker" style="left:${clinchPct}%;"></div>
                 </div>
                 <div class="delegate-readout">
-                    <span><strong>${p.playerDelegates}</strong> ${pLast.toUpperCase()}</span>
-                    <span class="text-muted">${cfg.DELEGATES_TO_CLINCH} to clinch · ${cfg.TOTAL_DELEGATES - allocated} left</span>
+                    <span><strong>${p.playerDelegates}</strong> ${this.escapeHtml(pLast.toUpperCase())}</span>
+                    <span class="text-muted">${cfg.DELEGATES_TO_CLINCH.toLocaleString()} to clinch · ${Math.max(0, cfg.TOTAL_DELEGATES - allocated).toLocaleString()} left</span>
                 </div>
                 <div class="rival-chips">
-                    <div class="rival-chip you"><span class="rival-name">${pLast} (you)</span><span class="rival-support">${Math.round(p.playerSupport)}%</span></div>
+                    <div class="rival-chip you"><span class="rival-name">${this.escapeHtml(pLast)} (you)</span><span class="rival-support">${Math.round(p.playerSupport)}%</span></div>
                     ${p.rivals.map(r => `
                         <div class="rival-chip ${r.droppedOut ? 'dropped' : ''}">
-                            <span class="rival-name">${r.portraitEmoji} ${r.name.split(' ').pop()}</span>
-                            <span class="rival-support">${r.droppedOut ? 'OUT' : Math.round(r.support) + '% · ' + r.delegates + ' del'}</span>
+                            <span class="rival-name">${this.escapeHtml(r.name.split(' ').pop())}</span>
+                            <span class="rival-support">${r.droppedOut ? 'Withdrawn · ' + r.delegates + ' del' : Math.round(r.support) + '% · ' + r.delegates + ' del'}</span>
                         </div>`).join('')}
                 </div>
-                ${nextContest && !p.decided ? `
-                <div class="next-contest">NEXT: <strong>${nextContest.name.toUpperCase()}</strong> — Week ${nextContest.week} · ${nextContest.delegates} delegates
-                    <p>Visits, ads, and local organizers improve your showing in these contests.</p>
-                    ${nextContest.states.slice(0, 5).map(id => `<button type="button" class="btn btn-sm" onclick="GameUI.handleStateClick('${id}')">${window.StateData.find(state => state.id === id).name} · outreach ${window.GameEngine.primaryStateContact(id).toFixed(1)}</button>`).join('')}
-                </div>` : ''}
+                ${nextContest ? `
+                <details class="next-contest" open>
+                    <summary><strong>${this.escapeHtml(nextContest.name)}</strong> · Week ${nextContest.week} · ${nextContest.delegates.toLocaleString()} delegates</summary>
+                    <p class="text-muted">Estimates before this week’s rival stops and voting. Candidates need ${cfg.VIABILITY_THRESHOLD}% in a state to receive delegates there.</p>
+                    <ul class="primary-forecast">
+                        ${forecast.map(race => {
+                            const player = race.entrants[0];
+                            const closest = race.entrants.slice(1).sort((a, b) => b.share - a.share)[0];
+                            return `<li><button type="button" class="btn btn-sm" onclick="GameUI.handleStateClick('${race.stateId}')">${this.escapeHtml(race.name)}</button>
+                                <span>You ${player.share.toFixed(1)}% · ${player.delegates}/${race.delegates} projected delegates</span>
+                                ${closest ? `<small>${this.escapeHtml(closest.name)} ${closest.share.toFixed(1)}%${race.planned.length ? ` · ${race.planned.length} rival ${race.planned.length === 1 ? 'stop' : 'stops'} planned` : ''}</small>` : ''}
+                            </li>`;
+                        }).join('')}
+                    </ul>
+                    ${stops.length ? `<details><summary>Rival itineraries</summary><ul>${stops.map(stop => `<li>${this.escapeHtml(stop.name)} · ${this.escapeHtml(stop.stateName)}</li>`).join('')}</ul></details>` : ''}
+                </details>
+                <details><summary>Remaining contest calendar</summary><ul>${window.GameConstants.PRIMARY_CALENDAR.filter(contest => contest.week >= gs.week).map(contest =>
+                    `<li>Week ${contest.week} · ${this.escapeHtml(contest.name)} · ${contest.delegates.toLocaleString()} delegates</li>`).join('')}</ul></details>` : ''}
+                ${p.contestHistory.length ? `<details><summary>Past contest results</summary><ul>${p.contestHistory.map(contest =>
+                    `<li><button type="button" class="btn btn-sm" onclick="GameUI.showSavedPrimaryResult(${contest.week})">${this.escapeHtml(contest.name)}</button></li>`).join('')}</ul></details>` : ''}
             </div>`;
     },
 
@@ -2340,6 +2360,7 @@ window.GameUI = {
             // Losing the nomination ends the run before any general election
             if (result.gameOver === 'lostNomination') {
                 this.showPrimaryDefeat();
+                this.autoSave();
                 return;
             }
 
@@ -2383,22 +2404,44 @@ window.GameUI = {
         else resume();
     },
 
+    showSavedPrimaryResult(week) {
+        const contest = window.GameEngine.state.primary?.contestHistory.find(result => result.week === week);
+        if (contest) this.showContestResults(contest);
+    },
+
     showContestResults(cr) {
+        const stateResults = cr.stateResults || [];
         const html = `
             <div style="text-align:center;">
                 <div style="font-size:0.7rem;letter-spacing:2px;color:var(--text-muted);margin-bottom:4px;">PRIMARY NIGHT — WEEK ${cr.week}</div>
-                <h3 style="margin-bottom:2px;">${cr.name}</h3>
+                <h3 style="margin-bottom:2px;">${this.escapeHtml(cr.name)}</h3>
                 <div class="text-muted" style="font-size:0.8rem;margin-bottom:12px;">${cr.delegates} delegates at stake</div>
                 <div style="display:flex;flex-direction:column;gap:6px;max-width:420px;margin:0 auto 12px;">
                     ${cr.results.map((r, i) => `
                         <div class="contest-result-row ${i === 0 ? 'winner' : ''} ${r.isPlayer ? 'you' : ''}">
-                            <span>${i === 0 ? '🏆 ' : ''}${r.name}${r.isPlayer ? ' (you)' : ''}</span>
+                            <span>${i === 0 ? '🏆 ' : ''}${this.escapeHtml(r.name)}${r.isPlayer ? ' (you)' : ''}</span>
                             <span style="font-family:var(--font-mono);">${r.pct}% · <strong>${r.delegates}</strong> del</span>
                         </div>`).join('')}
                 </div>
+                ${stateResults.length ? `<details><summary>State-by-state delegates</summary>
+                    ${stateResults.map(race => `<details><summary>${this.escapeHtml(window.StateData.find(state => state.id === race.stateId)?.name || race.stateId)} · ${race.delegates} delegates</summary>
+                        <ul>${race.results.map(row => `<li>${this.escapeHtml(row.name)} · ${row.pct.toFixed(1)}% · ${row.delegates} delegates${row.viable === false ? ' (below viability threshold)' : ''}</li>`).join('')}</ul>
+                    </details>`).join('')}
+                </details>` : ''}
+                ${this.renderPrimaryConvention(cr.convention)}
                 <button class="btn btn-primary" onclick="GameUI.closeModal()">${cr.playerWon ? 'VICTORY SPEECH →' : 'BACK TO WORK →'}</button>
             </div>`;
         this.showModal(cr.playerWon ? '🎉 You won the night' : 'A tough night', html);
+    },
+
+    renderPrimaryConvention(convention) {
+        if (!convention) return '';
+        return `<section class="en-retro">
+            <h3>Convention runoff</h3>
+            <p>${this.escapeHtml(convention.nominee)} won ${convention.tied ? 'on a simulated tiebreak' : 'after delegate transfers'}.</p>
+            <ul>${convention.finalists.map(finalist => `<li>${this.escapeHtml(finalist.name)} · ${finalist.delegates.toLocaleString()} before transfers → ${finalist.final.toLocaleString()} final</li>`).join('')}</ul>
+            ${convention.transfers.map(transfer => `<p>${this.escapeHtml(transfer.source)}'s delegates · ${transfer.votes.map(vote => `${this.escapeHtml(vote.name)} ${vote.delegates.toLocaleString()}`).join(' · ')}</p>`).join('')}
+        </section>`;
     },
 
     showPrimaryDefeat() {
@@ -2406,23 +2449,25 @@ window.GameUI = {
         this.showScreen('election-night');
         const container = document.getElementById('election-night-content');
         const p = gs.primary;
-        const winner = p.rivals.slice().sort((a, b) => b.delegates - a.delegates)[0];
+        const winner = p.rivals.find(rival => rival.id === p.nominee?.id)
+            || p.rivals.slice().sort((a, b) => b.delegates - a.delegates)[0];
 
         container.innerHTML = `
             <div class="tragedy-screen">
                 <div class="tragedy-candle">🥀</div>
                 <h1 class="tragedy-title">The Nomination Slips Away</h1>
-                <p class="tragedy-name">${gs.playerCandidate.name}</p>
-                <p class="tragedy-copy">The delegate math is unforgiving. ${winner ? winner.name + ' will carry the party banner into November.' : 'Another candidate will carry the party banner into November.'} There's always the next cycle.</p>
+                <p class="tragedy-name">${this.escapeHtml(gs.playerCandidate.name)}</p>
+                <p class="tragedy-copy">${winner ? this.escapeHtml(winner.name) + ' won the nomination and will represent your party in November.' : 'Another candidate won the nomination.'}</p>
                 <div class="en-retro">
                     <div class="en-retro-title">THE PRIMARY THAT WAS</div>
                     <div class="en-retro-grid">
                         <div class="en-retro-item"><div class="retro-val">${p.playerDelegates}</div><div class="retro-label">Your Delegates</div></div>
-                        <div class="en-retro-item"><div class="retro-val">${winner ? winner.delegates : '—'}</div><div class="retro-label">${winner ? winner.name.split(' ').pop() : 'Rival'}</div></div>
+                        <div class="en-retro-item"><div class="retro-val">${winner ? winner.delegates : '—'}</div><div class="retro-label">${winner ? this.escapeHtml(winner.name.split(' ').pop()) : 'Rival'}</div></div>
                         <div class="en-retro-item"><div class="retro-val">${p.contestHistory.filter(c => c.playerWon).length}/${p.contestHistory.length}</div><div class="retro-label">Contests Won</div></div>
                         <div class="en-retro-item"><div class="retro-val">$${this.formatMoney(gs.finances.totalRaised)}</div><div class="retro-label">Total Raised</div></div>
                     </div>
                 </div>
+                ${this.renderPrimaryConvention(p.convention)}
                 <div class="mt-2 btn-group" style="justify-content:center;">
                     <button class="btn btn-primary btn-lg" onclick="GameUI.startNewGame()">RUN AGAIN</button>
                     <button class="btn btn-lg" onclick="GameUI.showScreen('title')">MAIN MENU</button>
@@ -3126,17 +3171,30 @@ window.GameUI = {
         document.getElementById('debate-transcript-panel').open = false;
         choiceArea.innerHTML = `
             <h2 class="debate-question-prompt" id="debate-question-prompt" tabindex="-1">${this.escapeHtml(q.question)}</h2>
+            ${this.renderDebateEvidence(q)}
             <div class="debate-responses" role="group" aria-labelledby="debate-question-prompt">
                 ${q.responses.map((r, i) => `
                     <button type="button" class="debate-response debate-response-card" onclick="GameUI.handleDebateResponse(${i})">
                         <span class="debate-response-copy">${this.escapeHtml(r.text)}</span>
                         <span class="choice-risk risk-${r.riskLevel}">${r.riskLevel}</span>
+                        ${r.pledge ? `<small class="text-muted">Recorded pledge · Month ${r.pledge.dueMonth} deadline</small>` : ''}
                     </button>
                 `).join('')}
             </div>`;
         const prompt = document.getElementById('debate-question-prompt');
         prompt.focus({ preventScroll:true });
         prompt.scrollIntoView({ block:'nearest', behavior:'instant' });
+    },
+
+    renderDebateEvidence(question) {
+        const evidence = question.evidence;
+        if (!evidence?.rows?.length) return '';
+        const date = evidence.term && evidence.month ? ` · Term ${evidence.term}, month ${evidence.month}` : '';
+        return `<details class="campaign-summary debate-evidence">
+            <summary>Evidence for this question${date}</summary>
+            <dl class="debate-evidence-rows">${evidence.rows.map(row =>
+                `<div><dt>${this.escapeHtml(row.label)}</dt><dd>${this.escapeHtml(row.value)}</dd></div>`).join('')}</dl>
+        </details>`;
     },
 
     handleDebateResponse(responseIdx) {
@@ -3154,7 +3212,10 @@ window.GameUI = {
         const transcriptLog = document.getElementById('debate-transcript');
         if (!transcriptLog.lastElementChild?.classList.contains('moderator')) this.appendTranscript('moderator', q.question);
         const response=q.responses[answer.index];
-        this.appendTranscript('player',response.text,[answer.consistency,answer.preparation,answer.verdict?`LIVE FACT CHECK — ${answer.verdict}: ${q.factCheck}`:''].filter(Boolean).join(' '));
+        this.appendTranscript('player',response.text,[answer.consistency,answer.preparation,
+            answer.verdict ? `LIVE FACT CHECK — ${answer.verdict}: ${q.factCheck}` : '',
+            answer.pledge ? `Pledge recorded. Deadline: term ${answer.pledge.term}, month ${answer.pledge.dueMonth}.` : ''
+        ].filter(Boolean).join(' '));
         this.appendTranscript('opponent',answer.opponentText);
         this.showQuestionVerdict(answer.playerScore,answer.opponentScore);
     },
@@ -3662,6 +3723,10 @@ window.GameUI = {
                         </div>
                         <div class="pres-portrait">${window.Portraits.html(gs.playerCandidate)}</div>
                     </div>
+                    <div class="pres-record-links">
+                        <button type="button" class="btn btn-sm" onclick="GameUI.openCareerRecord()">Career record</button>
+                        <button type="button" class="btn btn-sm" onclick="GameUI.openCareerRecord('promises')">Track promises</button>
+                    </div>
                     ${this.renderGoverningBriefing(p, gs)}
                     <div class="pres-stats">
                         <div class="pres-stat approval"><div class="pres-stat-val">${Math.round(p.approval)}%</div><div class="pres-stat-label">APPROVAL</div></div>
@@ -3759,8 +3824,63 @@ window.GameUI = {
 
     renderPolicyDelivery(p) {
         if (!p.policies || !p.policies.length) return '';
-        return `<div class="panel-section-title" style="margin-top:14px;">POLICY DELIVERY</div>${p.policies.slice(-4).map(policy => `
-            <div class="policy-delivery"><div><span>${policy.name}</span><strong>${policy.status}</strong></div><div class="policy-bar"><i style="width:${policy.implementation}%"></i></div></div>`).join('')}`;
+        const system = window.PresidencySystem;
+        const render = policy => {
+            const summary = system.policySummary(p, policy);
+            const bill = system.BILLS.find(item=>item.id === policy.id);
+            const name = this.escapeHtml(policy.name);
+            const progress = `${summary.implementation}/${summary.target}`;
+            const coverage = summary.coverage === null ? 'Reach unrecorded' : `${summary.coverage}% beneficiary reach`;
+            return `<div class="policy-delivery">
+                <div><span>${name}</span><strong>${summary.status}</strong></div>
+                <div class="policy-bar" role="progressbar" aria-label="${name} implementation" aria-valuemin="0" aria-valuenow="${summary.implementation}" aria-valuemax="${summary.target}"><i style="width:${100 * summary.implementation / summary.target}%"></i></div>
+                <p>${progress} implemented · ${coverage}</p>
+                <p>${this.policyFundingLabel(summary.annualFunding)}${summary.etaMonths !== null ? ` · ~${summary.etaMonths} months left` : ''}</p>
+                ${summary.delivered || !bill ? '' : `<button class="btn btn-sm" type="button" aria-label="Review ${name} delivery" onclick="GameUI.showPolicyReview('${bill.id}')">Review delivery</button>`}
+            </div>`;
+        };
+        const active = p.policies.filter(policy=>!policy.effectsApplied);
+        const delivered = p.policies.filter(policy=>policy.effectsApplied);
+        return `<section aria-label="Policy delivery">
+            <div class="panel-section-title">Policy delivery</div>
+            ${active.map(render).join('')}
+            ${delivered.length ? `<details><summary>Delivered programs (${delivered.length})</summary>${delivered.map(render).join('')}</details>` : ''}
+        </section>`;
+    },
+
+    policyFundingLabel(annualFunding) {
+        if (!annualFunding) return 'No recurring budget impact';
+        return `${Math.abs(annualFunding).toFixed(2)}% GDP annual ${annualFunding < 0 ? 'savings' : 'cost'}`;
+    },
+
+    policyForecastText(summary) {
+        const funding = this.policyFundingLabel(summary.annualFunding);
+        if (summary.status === 'SUSPENDED') return `${funding} · implementation paused`;
+        const reach = summary.projectedCoverage === null ? '' : ` · ${summary.projectedCoverage}% projected reach`;
+        const risk = summary.risk === null ? '' : ` · delivery risk ${summary.risk}/100`;
+        return `${funding} · ~${summary.etaMonths} months at current capacity${reach}${risk}`;
+    },
+
+    showPolicyReview(policyId) {
+        const p = window.GameEngine.state.presidency;
+        const system = window.PresidencySystem;
+        const bill = system.BILLS.find(item=>item.id === policyId);
+        const policy = p?.policies.find(item=>item.id === bill?.id);
+        if (!bill || !policy || policy.effectsApplied) return;
+        const current = system.policySummary(p, policy);
+        const options = system.policyOptions(p, policy);
+        const blocker = p.pendingEvent ? 'Resolve the current briefing before taking another action.'
+            : p.acted ? 'You already used this month’s major action.' : '';
+        this.showModal(`Delivery review · ${policy.name}`, `
+            <p>${current.planLabel} · ${current.implementation}/${current.target} implemented</p>
+            <p class="text-muted">${this.policyForecastText(current)}</p>
+            <p>${blocker || 'Any change uses this month’s major action.'}</p>
+            <div class="interview-answers policy-review-options">${options.map(option=>`
+                <button class="btn interview-answer" type="button" ${option.disabled ? 'disabled' : ''} onclick="GameUI.doPresidencyAct('policy',{policyId:'${bill.id}',choiceId:'${option.id}'})">
+                    <span class="policy-review-label"><strong>${option.label}</strong><span>${option.capital} capital</span></span>
+                    <small>${option.description}</small>
+                    <span class="policy-review-forecast">${this.policyForecastText(option.forecast)}</span>
+                </button>`).join('')}</div>`);
     },
 
     renderGoverningBriefing(p, gs) {
@@ -3944,16 +4064,38 @@ window.GameUI = {
             <div class="bill-card">
                 <div class="bill-name">${b.name} <span class="bill-issue">${b.issue.toUpperCase()}</span></div>
                 <div class="bill-desc">${b.desc}</div>
-                <div class="bill-odds">Base odds: <strong>${PS.billOdds(b, 0)}%</strong> · Cost ${b.cost}⭐ · ${b.spend < 0 ? `<span class="bill-savings">cuts debt ${Math.abs(b.spend)}</span>` : `<span class="bill-cost-debt">debt +${b.spend}</span>`}</div>
+                <div class="bill-odds">Base odds: <strong>${PS.billOdds(b, 0)}%</strong> · Cost ${b.cost}⭐ · ${b.spend < 0 ? `<span class="bill-savings">cuts debt up to ${Math.abs(b.spend)} points</span>` : `<span class="bill-cost-debt">debt +${b.spend} points</span>`}</div>
                 ${(() => { const w = PS.whipCount(b, 0); return `<div class="whip-count"><span>HOUSE ${w.house.low}–${w.house.high} / ${w.house.needed}</span><span>SENATE ${w.senate.low}–${w.senate.high} / ${w.senate.needed}</span></div>`; })()}
+                <div class="bill-rollout">
+                    <label for="rollout-${b.id}">Rollout plan <span class="sr-only">for ${b.name}</span></label>
+                    <select id="rollout-${b.id}" aria-describedby="rollout-forecast-${b.id}" onchange="GameUI.updateRolloutForecast('${b.id}',this.value)">
+                        ${Object.entries(PS.ROLLOUT_PLANS).map(([id,plan])=>`<option value="${id}">${plan.label}</option>`).join('')}
+                    </select>
+                    <p id="rollout-forecast-${b.id}" aria-live="polite">${this.policyForecastText(PS.previewRollout(p,b,'standard'))}</p>
+                </div>
                 <div class="bill-actions">
-                    <button class="btn btn-sm btn-primary" ${p.capital>=b.cost?'':'disabled'} onclick="GameUI.doPresidencyAct('bill', { billId: '${b.id}', extraCapital: 0 })">PUSH IT (${b.cost}⭐)</button>
-                    <button class="btn btn-sm" ${p.capital >= b.cost+2 ? '' : 'disabled'} onclick="GameUI.doPresidencyAct('bill', { billId: '${b.id}', extraCapital: 2 })" title="+16% odds">TWIST ARMS (${b.cost+2}⭐ → ${PS.billOdds(b, 2)}%)</button>
+                    <button class="btn btn-sm btn-primary" ${p.capital>=b.cost?'':'disabled'} onclick="GameUI.submitBill('${b.id}',0)">PUSH IT (${b.cost}⭐)</button>
+                    <button class="btn btn-sm" ${p.capital >= b.cost+2 ? '' : 'disabled'} onclick="GameUI.submitBill('${b.id}',2)">TWIST ARMS (${b.cost+2}⭐ → ${PS.billOdds(b, 2)}%)</button>
                 </div>
             </div>`).join('');
         this.showModal('📜 The Legislative Calendar', `
             <p class="text-muted" style="margin-bottom:10px;">Senate: <strong>${p.congress.senateSeats}</strong> seats · House: <strong>${p.congress.houseMajority ? 'MAJORITY' : 'MINORITY'}</strong> · Capital: <strong>${Number(p.capital.toFixed(1))}⭐</strong></p>
+            <p class="text-muted">Choose how to fund delivery before sending a bill to the floor. Rollout affects the program once signed.</p>
             <div class="bill-list">${cards}</div>`);
+    },
+
+    updateRolloutForecast(billId, planId) {
+        const system = window.PresidencySystem;
+        const bill = system.BILLS.find(item=>item.id === billId);
+        const p = window.GameEngine.state.presidency;
+        const target = document.getElementById(`rollout-forecast-${billId}`);
+        const forecast = bill && system.previewRollout(p, bill, planId);
+        if (target && forecast) target.textContent = this.policyForecastText(forecast);
+    },
+
+    submitBill(billId, extraCapital) {
+        const rolloutId = document.getElementById(`rollout-${billId}`)?.value || 'standard';
+        this.doPresidencyAct('bill', {billId, extraCapital, rolloutId});
     },
 
     showEOPicker() {
@@ -4276,15 +4418,24 @@ window.GameUI = {
     },
 
     renderCareerArchive() {
-        const career=window.CareerSystem.ensure(window.GameEngine.state);
-        return `<details class="career-archive" open><summary>THE COMPLETE CAREER RECORD</summary>
-            <h3>Election mandates</h3>${career.elections.map(e=>`<p>${e.year}: ${e.winner==='player'?'Won':'Lost'} · ${e.playerEV} electoral votes · ${e.popularVote?.player??'—'}% popular vote${e.contingent?' · Contingent election':''}</p>`).join('')}
-            <div class="table-scroll"><table><caption>Annual governing outcomes</caption><thead><tr><th scope="col">Year</th><th scope="col">Approval</th><th scope="col">GDP</th><th scope="col">Debt/GDP</th><th scope="col">Population</th><th scope="col">Stability</th></tr></thead><tbody>${career.annualSnapshots.filter(s=>s.year).map(s=>`<tr><th scope="row">${s.year}</th><td>${Math.round(s.approval)}%</td><td>${s.economy.gdp.toFixed(1)}%</td><td>${s.debt.toFixed(1)}%</td><td>${s.population.toFixed(1)}M</td><td>${s.stability||'Not recorded'}</td></tr>`).join('')}</tbody></table></div>
-            <h3>Terms of office</h3>${career.termSummaries.map(term=>`<p>Term ${term.term} · ${{completed:'completed',removed:'removed from office',extinction:'ended after population loss'}[term.ending || 'completed']} · ${term.laws} laws · ${term.debt.toFixed(1)}% debt/GDP</p>`).join('')||'<p>No term summary recorded.</p>'}
-            <h3>Promises and delivery</h3>${career.promises.map(p=>`<p>Term ${p.term} · ${p.name} — <strong>${p.status}</strong>${p.dueMonth?` (deadline: month ${p.dueMonth})`:''}${p.result?` · delivered through ${p.result}`:''}</p>`).join('')||'<p>No campaign commitments recorded.</p>'}
-            <h3>Military record</h3>${career.wars.map(w=>`<p>${w.adversary} — ${w.outcome} · ${Number(w.cost||0).toFixed(1)} GDP points · ${Number(w.casualties||0).toFixed(1)}k military casualties${w.civilianDeaths?` · ${w.civilianDeaths} million civilian deaths`:''}. ${w.authorization||'Authorization not recorded'}.</p>`).join('')||'<p>No completed wars.</p>'}
-            <details><summary>Decision timeline (${career.decisions.length} entries)</summary>${career.decisions.filter(d=>!['campaign_action','maintain_course'].includes(d.type)).map(d=>`<p>Term ${d.term}${d.month?`, month ${d.month}`:`, week ${d.week}`} · ${d.type.replace(/_/g,' ')}${d.action?`: ${d.action}`:''}${d.verdict?` — ${d.verdict}`:''}${d.text?`<br>${d.text}`:''}</p>`).join('')}</details>
-            <p class="text-muted">Missing history from older saves is left unrecorded; no outcomes are invented.</p></details>`;
+        const career = window.GameEngine.state.career;
+        const years = (career?.annualSnapshots || []).map(snapshot => snapshot.year).filter(Number.isInteger);
+        const annual = years.length > 1 ? `Annual outcomes recorded from ${Math.min(...years)} to ${Math.max(...years)}.` :
+            years.length ? `Annual outcomes recorded for ${years[0]}.` : '';
+        return `<section class="career-archive" aria-labelledby="legacy-career-record">
+            <div><h3 id="legacy-career-record">Career record</h3>${annual ? `<p class="text-muted">${annual}</p>` : ''}</div>
+            <button type="button" class="btn btn-sm" onclick="GameUI.openCareerRecord()">Open career record</button>
+        </section>`;
+    },
+
+    openCareerRecord(section='overview', filters={}) {
+        this.showModal('Career record','<div id="career-record-view" class="career-record-view"></div>');
+        const view = document.getElementById('career-record-view');
+        window.CareerRecordView.mount(view,window.GameEngine.state,section,filters);
+    },
+
+    openCareerIssue(issueId) {
+        this.openCareerRecord('issues',{issueId});
     },
 
     runForReelection() {
@@ -4330,11 +4481,12 @@ window.GameUI = {
             </div>`);
     },
 
-    renderAccountabilityDocket(docket) {
+    renderAccountabilityDocket(docket, showEvidenceLinks=false) {
         if (!docket) return '';
-        const liabilities = (docket.liabilities || []).map(x => `<div class="accountability-item liability"><span>ANSWER FOR</span><strong>${x.title}</strong><small>${x.fact}</small></div>`).join('');
-        const achievements = (docket.achievements || []).map(x => `<div class="accountability-item achievement"><span>RUN ON</span><strong>${x.title}</strong></div>`).join('');
-        return `<div class="accountability-docket"><div class="en-retro-title">THE ACCOUNTABILITY DOCKET</div>${liabilities}${achievements}<p><strong>Referendum:</strong> ${docket.referendum}</p></div>`;
+        const link = issue => showEvidenceLinks && issue.id ? `<button type="button" class="btn btn-sm" data-issue-id="${this.escapeHtml(issue.id)}" aria-label="View evidence for ${this.escapeHtml(issue.title)}" onclick="GameUI.openCareerIssue(this.dataset.issueId)">View evidence</button>` : '';
+        const liabilities = (docket.liabilities || []).map(x => `<div class="accountability-item liability"><span>ANSWER FOR</span><strong>${this.escapeHtml(x.title)}</strong>${x.fact ? `<small>${this.escapeHtml(x.fact)}</small>` : ''}${link(x)}</div>`).join('');
+        const achievements = (docket.achievements || []).map(x => `<div class="accountability-item achievement"><span>RUN ON</span><strong>${this.escapeHtml(x.title)}</strong>${link(x)}</div>`).join('');
+        return `<div class="accountability-docket"><div class="en-retro-title">THE ACCOUNTABILITY DOCKET</div>${liabilities}${achievements}<p><strong>Referendum:</strong> ${this.escapeHtml(docket.referendum)}</p></div>`;
     },
 
     // ═══════════════════════════════════════════════
@@ -4963,7 +5115,7 @@ window.GameUI = {
     showCredits() {
         this.showModal('Credits', `
             <div style="text-align:center;color:var(--text-secondary);">
-                <h3 style="color:var(--text-primary);">Election 2028 · 2.2</h3>
+                <h3 style="color:var(--text-primary);">Election 2028 · 2.3</h3>
                 <p>A Political Strategy Game</p>
                 <p style="margin-top:16px;font-size:0.85rem;">All candidate information based on publicly documented reporting as of March 2026.</p>
                 <p style="font-size:0.85rem;">Scandals and controversies are labeled as opposition attack lines, reported criticisms, or campaign liabilities.</p>

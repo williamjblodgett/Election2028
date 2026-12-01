@@ -157,11 +157,17 @@ window.GameConstants = {
     ],
     PRIMARY: {
         TOTAL_DELEGATES: 3000,
-        DELEGATES_TO_CLINCH: 1500,
+        DELEGATES_TO_CLINCH: 1501,
         VIABILITY_THRESHOLD: 15,     // % support needed to win delegates in a contest
-        PLAYER_START_SUPPORT: 38,    // modest frontrunner
-        RIVAL_START_SUPPORT: [26, 22],
         DROPOUT_SUPPORT: 10,         // rivals below this after Super Tuesday drop out
+        DIFFICULTY: {
+            arcade:    { playerSupport: 38, rivalSupport: [26, 22], idlePenalty: 0,   actionCredit: 0,   rivalGrowth: 0,   contacts: .45, budget: 960000,  stops: 1 },
+            realistic: { playerSupport: 36, rivalSupport: [29, 22], idlePenalty: .6, actionCredit: .12, rivalGrowth: .25, contacts: 1.35, budget: 1760000, stops: 2 },
+            chaos:     { playerSupport: 30, rivalSupport: [34, 23], idlePenalty: 1.2, actionCredit: .32, rivalGrowth: .65, contacts: 2.1, budget: 2240000, stops: 2 },
+            iron:      { playerSupport: 29, rivalSupport: [35, 23], idlePenalty: 1.3, actionCredit: .34, rivalGrowth: .7, contacts: 2.3, budget: 2560000, stops: 2 },
+        },
+        RIVAL_STOP_COST: 80000,
+        MAX_RIVAL_CONTACT: 12,
     },
 
     // ═══════════════════════════════════════════════

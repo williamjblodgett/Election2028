@@ -172,7 +172,11 @@ window.PresidencySystem = {
         if (!p || !sig || p.signature || alreadyUsed) return null;
         p.signature = { id: sig.id, name: sig.name, icon: sig.icon, target: sig.target,
                         boostIssues: sig.boostIssues, legacyTitle: sig.legacyTitle, progress: 0, done: false };
-        if (career) career.promises.push({ id:sig.id, name:sig.name, term:p.term, status:'ACTIVE' });
+        if (career) {
+            const promise = {id:sig.id, name:sig.name, term:p.term, status:'ACTIVE', dueMonth:48, source:'signature'};
+            career.promises.push(promise);
+            window.CareerSystem.record('pledge_made',window.CareerSystem.pledgeRecord(promise));
+        }
         p.log.push(`Signature initiative set: ${sig.name}.`);
         return p.signature;
     },
@@ -191,7 +195,7 @@ window.PresidencySystem = {
             if (window.CareerSystem) {
                 const career = window.CareerSystem.ensure(window.GameEngine.state);
                 const promise = career.promises.find(x => x.id === p.signature.id && x.term === p.term);
-                if (promise) promise.status = 'DELIVERED';
+                if (promise) window.CareerSystem.settlePledge(promise,p,'DELIVERED');
             }
         } else if (sourceLabel) {
             p.log.push(`${p.signature.name}: progress through ${sourceLabel} (${p.signature.progress}/${p.signature.target}).`);
@@ -352,6 +356,134 @@ window.PresidencySystem = {
         return this.EOS.filter(e => !used.has(e.id));
     },
 
+    ROLLOUT_PLANS: {
+        standard: {label:'Standard rollout', annualDelta:0, speed:0, reach:0, risk:0},
+        partnership: {label:'State partnerships', annualDelta:-.15, speed:-2, reach:14, risk:-8},
+        accelerated: {label:'Accelerated rollout', annualDelta:.30, speed:4, reach:-10, risk:22},
+    },
+
+    createRollout(bill, planId='standard') {
+        const plan = this.ROLLOUT_PLANS[planId];
+        if (!Object.hasOwn(this.ROLLOUT_PLANS, planId)) return null;
+        return {
+            planId,
+            annualFunding:Math.round((bill.spend * .1 + plan.annualDelta) * 100) / 100,
+            staffed:false, redesigned:false, suspended:false,
+            elapsedMonths:0, activeMonths:0,
+        };
+    },
+
+    previewRollout(p, bill, planId) {
+        const rollout = this.createRollout(bill, planId);
+        if (!rollout) return null;
+        return this.policySummary(p, {issue:bill.issue, implementation:15, target:100, rollout});
+    },
+
+    policySummary(p, policy) {
+        const rollout = policy.rollout;
+        const plan = this.ROLLOUT_PLANS[rollout?.planId] || this.ROLLOUT_PLANS.standard;
+        const post = {Infrastructure:'energy', Climate:'energy', Healthcare:'hhs', Technology:'energy', Taxes:'treasury'}[policy.issue] || 'chief';
+        const lead = p.administration?.members?.[post];
+        const competence = lead?.status === 'ACTIVE' ? lead.competence : 65;
+        const capacity = (p.institutions.infrastructure + p.institutions.trust) / 2;
+        const baseRate = 4 + capacity / 20 + (competence - 65) / 15 - (p.fiscal.shutdown ? 3 : 0);
+        const adjustedRate = baseRate + plan.speed + (rollout?.staffed ? 2 : 0);
+        const delivered = !!policy.effectsApplied;
+        const suspended = !!rollout?.suspended && !delivered;
+        const target = policy.target || 100;
+        const implementation = Math.max(0, Math.min(target, policy.implementation || 0));
+        const monthlyProgress = delivered || suspended ? 0 : Math.max(1, Math.round(adjustedRate));
+        const legacyFunding = (this.BILLS.find(bill=>bill.id === policy.id)?.spend || 0) * .1;
+        const annualFunding = suspended ? 0 : rollout?.annualFunding ?? legacyFunding;
+        const projectedRisk = Math.max(0, Math.min(100, Math.round(
+            55 - capacity * .4 + (65 - competence) * .25 + plan.risk +
+            (p.fiscal.shutdown ? 14 : 0) + (p.collapse?.active ? 12 : 0) -
+            (rollout?.redesigned ? 16 : 0) - (rollout?.staffed ? 5 : 0)
+        )));
+        const projectedCoverage = Math.max(35, Math.min(100, Math.round(
+            82 + plan.reach + (rollout?.redesigned ? 10 : 0) - Math.max(0, projectedRisk - 25) * .4
+        )));
+        const risk = delivered ? policy.outcome?.risk ?? null : rollout ? projectedRisk : null;
+        const coverage = delivered ? policy.outcome?.coverage ?? null : rollout ? Math.round(projectedCoverage * implementation / target) : null;
+        return {
+            status:delivered ? 'DELIVERED' : suspended ? 'SUSPENDED' : 'ROLLING OUT',
+            implementation, target, annualFunding, coverage, risk, monthlyProgress, delivered,
+            projectedCoverage:delivered ? coverage : rollout ? projectedCoverage : null,
+            etaMonths:monthlyProgress ? Math.ceil((target - implementation) / monthlyProgress) : null,
+            elapsedMonths:rollout?.elapsedMonths ?? null,
+            planId:rollout?.planId || null,
+            planLabel:rollout ? plan.label : 'Legacy rollout',
+        };
+    },
+
+    policyOptions(p, policy) {
+        if (!p || !policy || policy.effectsApplied || p.over) return [];
+        const bill = this.BILLS.find(item=>item.id === policy.id);
+        if (!bill) return [];
+        const rollout = policy.rollout || this.createRollout(bill);
+        const current = this.policySummary(p, policy);
+        const options = [];
+        const add = (id, label, description, capital, changes, progressDelta=0) => {
+            const nextRollout = {...rollout, ...changes};
+            const implementation = Math.max(0, current.implementation + progressDelta);
+            const forecast = this.policySummary(p, {...policy, implementation, rollout:nextRollout});
+            const fundingDelta = Math.round((forecast.annualFunding - current.annualFunding) * 100) / 100;
+            options.push({id, label, description, capital, rollout:nextRollout, forecast, fundingDelta, implementation,
+                disabled:!!(p.acted || p.pendingEvent || p.capital < capital)});
+        };
+        if (rollout.suspended) {
+            add('resume','Resume rollout','Restore its recurring funding and continue from the recorded progress.',0,{suspended:false});
+        } else {
+            if (!rollout.staffed) {
+                add('staff','Fund a delivery team','Add 0.20% of GDP in annual staffing costs. More capacity speeds implementation and lowers delivery risk.',1,
+                    {staffed:true, annualFunding:Math.round((rollout.annualFunding + .2) * 100) / 100});
+            }
+            if (!rollout.redesigned) {
+                add('redesign','Redesign and audit','Rework the rollout. Give up up to eight progress points to improve reach and lower risk.',1,{redesigned:true},-8);
+            }
+            add('suspend','Suspend rollout','Pause implementation and its annual budget effect. Debt and completed work stay on the record.',0,{suspended:true});
+        }
+        return options;
+    },
+
+    advancePolicy(p, policy) {
+        if (policy.effectsApplied) return;
+        if (policy.rollout) policy.rollout.elapsedMonths = (policy.rollout.elapsedMonths || 0) + 1;
+        const summary = this.policySummary(p, policy);
+        if (summary.status === 'SUSPENDED') return;
+        if (policy.rollout) policy.rollout.activeMonths = (policy.rollout.activeMonths || 0) + 1;
+        policy.implementation = Math.min(summary.target, summary.implementation + summary.monthlyProgress);
+        if (policy.implementation < summary.target) return;
+        const quality = summary.projectedCoverage === null ? 1 : summary.projectedCoverage / 82;
+        const effects = {approval:2};
+        for (const [name, value] of Object.entries(policy.deliveryEffects || {})) {
+            if (Number.isFinite(value)) effects[name] = Math.round(value * quality * 10) / 10;
+        }
+        const previous = {approval:p.approval, ...p.economy, ...p.institutions};
+        this._applyEffects({gdp:effects.gdp, inflation:effects.inflation});
+        p.approval = Math.max(p.approval, Math.min(80, p.approval + effects.approval));
+        for (const name of ['infrastructure','health','justice','trust','continuity']) {
+            if (effects[name]) p.institutions[name] = Math.min(100, Math.max(0, p.institutions[name] + effects[name]));
+        }
+        const current = {approval:p.approval, ...p.economy, ...p.institutions};
+        const appliedEffects = Object.fromEntries(Object.keys(effects)
+            .filter(name=>Number.isFinite(previous[name]) && current[name] !== previous[name])
+            .map(name=>[name, Math.round((current[name]-previous[name])*10)/10]));
+        policy.effectsApplied = true;
+        policy.status = 'DELIVERED';
+        policy.outcome = {
+            term:p.term, month:p.month, coverage:summary.projectedCoverage, risk:summary.risk,
+            annualFunding:summary.annualFunding, elapsedMonths:summary.elapsedMonths,
+            activeMonths:policy.rollout?.activeMonths ?? null,
+            planId:summary.planId, effects:appliedEffects,
+        };
+        p.legacyPoints += 3;
+        p.timeline.push({month:p.month, kind:'policy', text:`${policy.name} reaches full implementation.`});
+        window.CareerSystem.record('policy_delivered',{policyId:policy.id,title:policy.name,...policy.outcome});
+        const reach = policy.outcome.coverage === null ? '' : ` · ${policy.outcome.coverage}% beneficiary reach`;
+        window.Simulation.receipt(p, 'Policy delivered', `${policy.name}${reach}`);
+    },
+
     _billSupport(bill, extraCapital) {
         const p = window.GameEngine.state.presidency;
         const issueFaction = {Infrastructure:'moderates', Healthcare:'progressives',
@@ -394,6 +526,8 @@ window.PresidencySystem = {
         if (type === 'bill') {
             const bill = this.BILLS.find(b => b.id === payload.billId);
             if (!bill || !this.availableBills().some(b=>b.id===bill.id)) return null;
+            const rollout = this.createRollout(bill, payload.rolloutId ?? 'standard');
+            if (!rollout) return null;
             const extra = payload.extraCapital ?? 0;
             if(!Number.isInteger(extra)||extra<0||extra>3) return null;
             if (p.capital < bill.cost+extra) return null;
@@ -411,22 +545,34 @@ window.PresidencySystem = {
                     gdp:bill.effects.gdp,
                     inflation:bill.effects.inflation,
                     infrastructure:['Infrastructure','Climate','Technology'].includes(bill.issue) ? 5 : 0,
-                    health:bill.issue === 'Healthcare' ? 8 : 0,
+                    health:bill.issue === 'Healthcare' ? 8 : bill.id === 'vets' ? 4 : 0,
+                    justice:bill.id === 'streets' ? 5 : bill.id === 'ai' ? 2 : 0,
+                    trust:bill.id === 'schools' ? 4 : bill.id === 'ai' ? 3 : 0,
+                    continuity:bill.id === 'border' ? 4 : 0,
                 };
-                p.policies.push({id:bill.id, name:bill.name, issue:bill.issue, term:p.term,
-                    implementation:15, target:100, status:'ROLLING OUT', effectsApplied:false, deliveryEffects});
+                const policy = {id:bill.id, name:bill.name, issue:bill.issue, term:p.term, enactedMonth:p.month,
+                    implementation:15, target:100, status:'ROLLING OUT', effectsApplied:false, deliveryEffects, rollout};
+                p.policies.push(policy);
+                const summary = this.policySummary(p, policy);
                 p.legacyPoints += bill.legacy;
                 this._applyEffects({approval:bill.effects.approval, capital:bill.effects.capital});
                 // Bills cost money — the spend lands on the national debt
                 if (p.fiscal && typeof bill.spend === 'number') {
-                    p.fiscal.policyAnnual=(p.fiscal.policyAnnual||0)+bill.spend*.1;
-                    p.fiscal.debt = Math.max(40, p.fiscal.debt + bill.spend);
-                    if (window.CareerSystem) window.CareerSystem.fiscalEntry(`Law: ${bill.name}`, bill.spend, bill.desc);
+                    p.fiscal.policyAnnual=(p.fiscal.policyAnnual||0)+rollout.annualFunding;
+                    const debtBefore = p.fiscal.debt;
+                    p.fiscal.debt = Math.max(0, p.fiscal.debt + bill.spend);
+                    if (window.CareerSystem) window.CareerSystem.fiscalEntry(`Law: ${bill.name}`, p.fiscal.debt-debtBefore, bill.desc,
+                        {policyId:policy.id, annualFunding:summary.annualFunding});
                     if (bill.spend < 0 && p.signature && !p.signature.done && p.signature.id === 'balance') {
                         this._addInitiative(16, 'deficit reduction');
                     }
                 }
                 p.log.push(`Signed the ${bill.name}.`);
+                window.CareerSystem.record('policy_enacted',{
+                    policyId:policy.id, title:policy.name, planId:rollout.planId, planLabel:summary.planLabel,
+                    annualFunding:summary.annualFunding, risk:summary.risk, projectedCoverage:summary.projectedCoverage,
+                });
+                result.policy = summary;
                 // Thematically matched bills push your signature initiative along
                 if (p.signature && !p.signature.done && (p.signature.boostIssues || []).includes(bill.issue)) {
                     this._addInitiative(12, `the ${bill.name}`);
@@ -440,6 +586,28 @@ window.PresidencySystem = {
                 p.approval = Math.max(20, p.approval - 2);
                 p.log.push(`The ${bill.name} dies on the floor.`);
             }
+        } else if (type === 'policy') {
+            const policy = p.policies.find(item=>item.id === payload.policyId);
+            const choice = this.policyOptions(p, policy).find(option=>option.id === payload.choiceId && !option.disabled);
+            if (!choice) return null;
+            p.capital -= choice.capital;
+            p.fiscal.policyAnnual += choice.fundingDelta;
+            policy.rollout = choice.rollout;
+            policy.implementation = choice.implementation;
+            policy.status = choice.forecast.status;
+            const record = {policyId:policy.id,title:policy.name,choiceId:choice.id,choice:choice.label,
+                fundingDelta:choice.fundingDelta, annualFunding:choice.forecast.annualFunding,
+                implementation:choice.forecast.implementation, coverage:choice.forecast.coverage,
+                projectedCoverage:choice.forecast.projectedCoverage,risk:choice.forecast.risk,status:choice.forecast.status};
+            window.CareerSystem.record('policy_oversight',record);
+            if (choice.fundingDelta) {
+                window.CareerSystem.fiscalEntry(`Oversight: ${policy.name}`,0,choice.label,{
+                    policyId:policy.id, fundingDelta:choice.fundingDelta, annualFunding:record.annualFunding,
+                });
+            }
+            const change = choice.fundingDelta ? ` · annual budget impact ${choice.fundingDelta > 0 ? '+' : ''}${choice.fundingDelta.toFixed(2)}% GDP` : '';
+            window.Simulation.receipt(p, choice.label, `${policy.name} · ${policy.status.toLowerCase()}${change}`);
+            result = {type, policy:choice.forecast, record};
         } else if (type === 'eo') {
             const eo = this.EOS.find(e => e.id === payload.eoId);
             if (!eo || !this.availableEOs().some(e=>e.id===eo.id)) return null;
@@ -513,8 +681,9 @@ window.PresidencySystem = {
         if(!result) return null;
         window.Simulation.refreshBudget(p);
         if (result.type === 'bill') {
+            const rollout = result.policy ? ` · ${result.policy.planLabel}` : '';
             window.Simulation.receipt(p, result.passed ? 'Bill enacted' : 'Bill failed',
-                `${result.bill.name} · House ${result.house}/435 · Senate ${result.senate}/100 · projected ${result.odds}%`);
+                `${result.bill.name} · House ${result.house}/435 · Senate ${result.senate}/100 · projected ${result.odds}%${rollout}`);
         }
         p.acted = true;
         if (window.CareerSystem) window.CareerSystem.record('governing_action',{action:type,month:p.month,payload:payload || {},result});
@@ -782,27 +951,7 @@ window.PresidencySystem = {
 
             // Laws take time to become real. Competent departments accelerate
             // delivery while damaged institutions slow every promise down.
-            for (const policy of p.policies) {
-                if (policy.effectsApplied) continue;
-                const post = {Infrastructure:'energy', Climate:'energy', Healthcare:'hhs', Technology:'energy', Taxes:'treasury'}[policy.issue] || 'chief';
-                const lead = p.administration.members?.[post];
-                const competence = lead?.status === 'ACTIVE' ? lead.competence : 65;
-                const capacity = (p.institutions.infrastructure + p.institutions.trust) / 200;
-                const speed = Math.max(1, 4 + capacity * 5 + (competence - 65) / 15 - (p.fiscal.shutdown ? 3 : 0));
-                policy.implementation = Math.min(policy.target, Math.round(policy.implementation + speed));
-                if (policy.implementation >= policy.target && !policy.effectsApplied) {
-                    policy.effectsApplied = true; policy.status = 'DELIVERED';
-                    const effects = policy.deliveryEffects || {};
-                    this._applyEffects(effects);
-                    p.institutions.infrastructure = Math.min(100, p.institutions.infrastructure + (effects.infrastructure || 0));
-                    p.institutions.health = Math.min(100, p.institutions.health + (effects.health || 0));
-                    p.approval = Math.min(80, p.approval + 2);
-                    p.legacyPoints += 3;
-                    p.timeline.push({ season:p.quarter, kind:'policy', text:`${policy.name} reaches full implementation.` });
-                    window.CareerSystem.record('policy_delivered',{policyId:policy.id,title:policy.name,effects});
-                    window.Simulation.receipt(p, 'Policy delivered', policy.name);
-                }
-            }
+            for (const policy of p.policies) this.advancePolicy(p, policy);
 
             // Coalition movement is gradual and tied to lived conditions.
             const econMood = p.economy.gdp - Math.max(0, p.economy.inflation - 2.5);

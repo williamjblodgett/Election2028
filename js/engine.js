@@ -608,7 +608,7 @@ window.GameEngine = {
         this.state.week++;
 
         // 16. Check phase transition
-        if (this.state.week > this.state.primaryWeeks && this.state.phase === 'primary') {
+        if (this.state.week > this.state.primaryWeeks && this.state.phase === 'primary' && !this.state.primary?.lostNomination) {
             this.transitionToGeneral();
         }
 
@@ -1448,7 +1448,7 @@ window.GameEngine = {
     },
 
     initPrimary() {
-        const cfg = window.GameConstants.PRIMARY;
+        const rules = this.primaryDifficulty();
         let pool = this.getPartyPool(this.state.playerCandidate).filter(c =>
             c.id !== this.state.playerCandidate.id && c.id !== this.state.opponentCandidate.id &&
             c.name !== this.state.playerCandidate.name);
@@ -1473,26 +1473,29 @@ window.GameEngine = {
             ideologicalElasticity: c.ideologicalElasticity || 50,
             debate: c.debate || 55,
             homeState: c.homeState,
-            support: cfg.RIVAL_START_SUPPORT[i] || 20,
+            support: rules.rivalSupport[i],
             delegates: 0,
             droppedOut: false,
+            fieldBudget: rules.budget,
+            contacts: {},
         }));
-        // Harder difficulties narrow the head start
-        const mods = this.getDifficultyModifiers();
-        const startSupport = mods.aiStrengthMod > 1
-            ? cfg.PLAYER_START_SUPPORT - 4
-            : cfg.PLAYER_START_SUPPORT;
-
         this.state.primary = {
             rivals,
-            playerSupport: startSupport,
+            playerSupport: rules.playerSupport,
             playerDelegates: 0,
-            undecided: Math.max(5, 100 - startSupport - rivals.reduce((a, r) => a + r.support, 0)),
+            undecided: Math.max(3, 100 - rules.playerSupport - rivals.reduce((a, r) => a + r.support, 0)),
             decided: false,
             lostNomination: false,
             local: {},
             contestHistory: [],
+            rivalHistory: [],
         };
+        this.state.primary.itinerary = this.planPrimaryRivals(this.state.week);
+    },
+
+    primaryDifficulty() {
+        const settings = window.GameConstants.PRIMARY.DIFFICULTY;
+        return settings[this.state.difficulty] || settings.realistic;
     },
 
     upcomingPrimaryContest() {
@@ -1513,12 +1516,111 @@ window.GameEngine = {
         return Math.min(14, (gs.primary?.local?.[stateId] || 0) + (gs.campaignDepth?.offices?.[stateId]?.contact || 0) * .06);
     },
 
+    primaryEntrants() {
+        const { primary, playerCandidate, campaign } = this.state;
+        return [
+            { id: 'player', name: playerCandidate.name, home: playerCandidate.homeState,
+                support: primary.playerSupport + (campaign.groundGame - 30) / 10 },
+            ...primary.rivals.filter(rival => !rival.droppedOut).map(rival => ({
+                id: rival.id, name: rival.name, home: rival.homeState, support: rival.support, rival
+            })),
+        ];
+    },
+
+    primaryContestShares(state, entrants, drawNoise = () => 0) {
+        const weights = entrants.map(entrant => {
+            const homeBoost = state.name === entrant.home ? 6 : 0;
+            const outreach = entrant.rival
+                ? entrant.rival.contacts?.[state.id] || 0
+                : this.primaryStateContact(state.id);
+            return Math.max(1, entrant.support + homeBoost + outreach + drawNoise());
+        });
+        const total = weights.reduce((sum, weight) => sum + weight, 0);
+        return weights.map(weight => weight / total * 100);
+    },
+
+    primaryContestStates(contest) {
+        const states = contest.states.map(id => window.StateData.find(state => state.id === id)).filter(Boolean);
+        const delegates = window.ElectionSystem.apportion(contest.delegates, states.map(state => state.electoralVotes));
+        return states.map((state, i) => ({ state, delegates: delegates[i] }));
+    },
+
+    primaryForecast(contest = this.upcomingPrimaryContest()) {
+        if (!contest) return [];
+        const entrants = this.primaryEntrants();
+        const itinerary = this.primaryRivalItinerary();
+        const threshold = window.GameConstants.PRIMARY.VIABILITY_THRESHOLD;
+        return this.primaryContestStates(contest).map(({ state, delegates }) => {
+            const shares = this.primaryContestShares(state, entrants);
+            const projection = window.ElectionSystem.apportion(delegates, shares.map(share => share >= threshold ? share : 0));
+            const planned = itinerary.stops.filter(stop => stop.stateId === state.id);
+            return { stateId: state.id, name: state.name, delegates, planned,
+                entrants: entrants.map((entrant, i) => ({ id: entrant.id, name: entrant.name, share: shares[i], delegates: projection[i] })) };
+        });
+    },
+
+    planPrimaryRivals(week) {
+        const p = this.state.primary;
+        const rules = this.primaryDifficulty();
+        const cost = window.GameConstants.PRIMARY.RIVAL_STOP_COST;
+        const waves = window.GameConstants.PRIMARY_CALENDAR.filter(contest => contest.week >= week).slice(0, 2);
+        const itinerary = { week, stops: [] };
+        for (const rival of p.rivals.filter(entry => !entry.droppedOut)) {
+            const remainingBudget = rival.fieldBudget ?? rules.budget;
+            const stops = Math.min(rules.stops, Math.floor(remainingBudget / cost));
+            const targets = waves.flatMap(contest => this.primaryContestStates(contest).map(({ state, delegates }) => {
+                const contact = rival.contacts?.[state.id] || 0;
+                const home = state.name === rival.homeState ? 1.4 : 1;
+                const urgency = 1 + contest.week - week;
+                const score = Math.sqrt(delegates) * home / (urgency * (1 + contact * .35));
+                return { state, score };
+            })).sort((a, b) => b.score - a.score || a.state.id.localeCompare(b.state.id));
+            for (const { state } of targets.slice(0, stops)) {
+                itinerary.stops.push({ rivalId: rival.id, name: rival.name, stateId: state.id, stateName: state.name });
+            }
+        }
+        return itinerary;
+    },
+
+    primaryRivalItinerary() {
+        const { primary, week } = this.state;
+        const itinerary = primary.itinerary?.week === week ? primary.itinerary : this.planPrimaryRivals(week);
+        const active = new Set(primary.rivals.filter(rival => !rival.droppedOut).map(rival => rival.id));
+        return { week, stops: itinerary.stops.filter(stop => active.has(stop.rivalId)) };
+    },
+
+    carryOutPrimaryItinerary(summary) {
+        const { primary } = this.state;
+        const rules = this.primaryDifficulty();
+        const cfg = window.GameConstants.PRIMARY;
+        const itinerary = this.primaryRivalItinerary();
+        const completed = [];
+        for (const stop of itinerary.stops) {
+            const rival = primary.rivals.find(entry => entry.id === stop.rivalId);
+            const balance = rival.fieldBudget ?? rules.budget;
+            if (balance < cfg.RIVAL_STOP_COST) continue;
+            const contacts = rival.contacts ||= {};
+            const prior = contacts[stop.stateId] || 0;
+            const localGain = rules.contacts / Math.sqrt(1 + prior * .35);
+            contacts[stop.stateId] = Math.min(cfg.MAX_RIVAL_CONTACT, prior + localGain);
+            rival.fieldBudget = balance - cfg.RIVAL_STOP_COST;
+            completed.push({ ...stop, cost: cfg.RIVAL_STOP_COST, gain: contacts[stop.stateId] - prior });
+        }
+        summary.primaryRivalStops = completed;
+        if (!completed.length) return;
+        (primary.rivalHistory ||= []).push({ week: itinerary.week, stops: completed });
+        const names = [...new Set(completed.map(stop => stop.stateName))];
+        summary.newsHeadlines.push(`PRIMARY RIVALS ORGANIZE IN ${names.join(', ').toUpperCase()}`);
+    },
+
     // Weekly primary dynamics: support drift, rival AI, contests, dropouts
     processPrimaryWeek(summary) {
         const p = this.state.primary;
         if (!p || p.decided || this.state.phase !== 'primary') return null;
         const cfg = window.GameConstants.PRIMARY;
         const c = this.state.campaign;
+        const rules = this.primaryDifficulty();
+        this.carryOutPrimaryItinerary(summary);
 
         // Player support drift: campaign strength + base alignment + noise
         const baseAlign = this.getBaseAlignment(); // running to the base pays in the primary
@@ -1528,6 +1630,9 @@ window.GameEngine = {
         drift += (c.mediaScore - 50) / 90;
         drift += baseAlign * 0.8;
         drift += (window.GameEngine.random() - 0.5) * 1.6;
+        const schedule = this.state.commandState;
+        const actions = schedule?.week === this.state.week ? schedule.used : 0;
+        drift += actions ? actions * rules.actionCredit : -rules.idlePenalty;
         p.playerSupport += drift;
 
         // Rival AI: they campaign, and the leader takes incoming fire
@@ -1536,6 +1641,7 @@ window.GameEngine = {
         for (const r of alive) {
             let rDrift = (window.GameEngine.random() - 0.45) * 1.6;
             rDrift += ((r.ideologicalElasticity > 60 ? 1 : 0.5)) * 0.3; // firebrands generate energy
+            if (summary.primaryRivalStops.some(stop => stop.rivalId === r.id)) rDrift += rules.rivalGrowth;
             if (leaderIsPlayer && window.GameEngine.random() < 0.5) {
                 // Attack the frontrunner
                 p.playerSupport -= 0.7;
@@ -1558,6 +1664,19 @@ window.GameEngine = {
         let contestResult = null;
         const contest = window.GameConstants.PRIMARY_CALENDAR.find(ct => ct.week === this.state.week);
         if (contest) contestResult = this.runPrimaryContest(contest, summary);
+        const winner = p.playerDelegates >= cfg.DELEGATES_TO_CLINCH ? 'player'
+            : p.rivals.find(rival => rival.delegates >= cfg.DELEGATES_TO_CLINCH)?.id;
+        if (winner) {
+            this.recordPrimaryNomination(winner, summary, false);
+            return contestResult;
+        }
+
+        const lastContestWeek = window.GameConstants.PRIMARY_CALENDAR.at(-1).week;
+        if (this.state.week >= lastContestWeek) {
+            this.resolvePrimaryConvention(summary);
+            if (contestResult) contestResult.convention = p.convention;
+            return contestResult;
+        }
 
         // Dropouts: mathematically eliminated, or floundering after Super Tuesday
         const remaining = window.GameConstants.PRIMARY_CALENDAR
@@ -1579,44 +1698,64 @@ window.GameEngine = {
                     Math.min(...survivors.map(s => Math.abs(s.ideologicalElasticity - r.ideologicalElasticity)));
                 if (nearestIsPlayer) {
                     p.playerSupport += share * 0.6;
+                    r.endorsed = 'player';
                     summary.newsHeadlines.push(`${r.name.toUpperCase()} DROPS OUT, ENDORSES ${this.state.playerCandidate.name.split(' ').pop().toUpperCase()}`);
                 } else {
                     survivors[0].support += share * 0.6;
+                    r.endorsed = survivors[0].id;
                     summary.newsHeadlines.push(`${r.name.toUpperCase()} SUSPENDS CAMPAIGN`);
                 }
             }
         }
 
-        // Endgame checks
-        if (p.playerDelegates >= cfg.DELEGATES_TO_CLINCH && !p.decided) {
-            p.decided = true;
-            c.enthusiasm += 8;
-            c.donorConfidence += 10;
-            c.momentum += 15;
-            summary.newsHeadlines.push(`${this.state.playerCandidate.name.split(' ').pop().toUpperCase()} CLINCHES THE NOMINATION`);
-        }
-        const rivalClinched = p.rivals.find(r => r.delegates >= cfg.DELEGATES_TO_CLINCH);
-        if (rivalClinched && !p.decided) {
-            p.lostNomination = true;
-            p.decided = true;
-        }
-        // Calendar exhausted with no outright majority → the delegate leader
-        // takes the nomination on the convention floor
-        const lastContestWeek = window.GameConstants.PRIMARY_CALENDAR[window.GameConstants.PRIMARY_CALENDAR.length - 1].week;
-        if (!p.decided && this.state.week >= lastContestWeek) {
-            const topRivalDelegates = Math.max(0, ...p.rivals.map(r => r.delegates));
-            if (p.playerDelegates >= topRivalDelegates) {
-                p.decided = true;
-                c.enthusiasm += 6;
-                c.momentum += 10;
-                summary.newsHeadlines.push(`${this.state.playerCandidate.name.split(' ').pop().toUpperCase()} SECURES THE NOMINATION ON THE CONVENTION FLOOR`);
-            } else {
-                p.lostNomination = true;
-                p.decided = true;
-            }
-        }
-
+        p.itinerary = this.planPrimaryRivals(this.state.week + 1);
         return contestResult;
+    },
+
+    recordPrimaryNomination(nominee, summary, onConventionBallot) {
+        const { primary, playerCandidate, campaign } = this.state;
+        primary.decided = true;
+        primary.lostNomination = nominee !== 'player';
+        const profile = nominee === 'player' ? playerCandidate : primary.rivals.find(rival => rival.id === nominee);
+        primary.nominee = { id: profile.id, name: profile.name };
+        if (!primary.lostNomination) {
+            campaign.enthusiasm += onConventionBallot ? 6 : 8;
+            campaign.donorConfidence += onConventionBallot ? 0 : 10;
+            campaign.momentum += onConventionBallot ? 10 : 15;
+        }
+        summary.newsHeadlines.push(`${primary.nominee.name.toUpperCase()} ${onConventionBallot
+            ? 'SECURES THE NOMINATION ON THE CONVENTION FLOOR' : 'CLINCHES THE NOMINATION'}`);
+        window.CareerSystem?.record('nomination_result', {
+            nomineeId: primary.nominee.id, nominee: primary.nominee.name, method: onConventionBallot ? 'convention runoff' : 'delegate majority'
+        });
+    },
+
+    resolvePrimaryConvention(summary) {
+        const { primary, playerCandidate } = this.state;
+        const delegates = [
+            { id: 'player', name: playerCandidate.name, delegates: primary.playerDelegates, orientation: playerCandidate.ideologicalElasticity || 50 },
+            ...primary.rivals.map(rival => ({
+                id: rival.id, name: rival.name, delegates: rival.delegates, orientation: rival.ideologicalElasticity,
+                endorsed: rival.joinedTicket ? 'player' : rival.endorsed
+            }))
+        ].sort((a, b) => b.delegates - a.delegates || a.name.localeCompare(b.name));
+        const finalists = delegates.slice(0, 2).map(group => ({ ...group, final: group.delegates }));
+        const transfers = [];
+        for (const group of delegates.slice(2)) {
+            if (!group.delegates) continue;
+            const weights = finalists.map(finalist => {
+                const affinity = 1 / (1 + Math.abs(group.orientation - finalist.orientation) / 30);
+                return affinity * (group.endorsed === finalist.id ? 3 : 1);
+            });
+            const votes = window.ElectionSystem.apportion(group.delegates, weights);
+            votes.forEach((count, i) => { finalists[i].final += count; });
+            transfers.push({ source: group.name, votes: votes.map((count, i) => ({ name: finalists[i].name, delegates: count })) });
+        }
+        const tied = finalists.length > 1 && finalists[0].final === finalists[1].final;
+        const winner = tied ? finalists[Math.floor(this.random('nomination') * finalists.length)]
+            : finalists.slice().sort((a, b) => b.final - a.final)[0];
+        primary.convention = { finalists, transfers, nominee: winner.name, tied };
+        this.recordPrimaryNomination(winner.id, summary, true);
     },
 
     runPrimaryContest(contest, summary) {
@@ -1625,37 +1764,27 @@ window.GameEngine = {
         const c = this.state.campaign;
 
         // Each state allocates its share of the contest's published delegate total.
-        const entrants = [
-            { who: 'player', name: this.state.playerCandidate.name, base: p.playerSupport + (c.groundGame - 30) / 10, home: this.state.playerCandidate.homeState },
-            ...p.rivals.filter(r => !r.droppedOut).map(r => ({ who: r.id, name: r.name, base: r.support, home: r.homeState, rival: r })),
-        ];
+        const entrants = this.primaryEntrants();
         entrants.forEach(entrant => Object.assign(entrant, { pct: 0, delegates: 0 }));
-        const states = contest.states.map(id => window.StateData.find(state => state.id === id)).filter(Boolean);
-        const allocations = window.ElectionSystem.apportion(contest.delegates, states.map(state => state.electoralVotes));
-        const stateResults = states.map((state, index) => {
-            const weights = entrants.map(entrant => Math.max(1,
-                entrant.base + (this.random() - .5) * 6
-                + (state.name === entrant.home ? 6 : 0)
-                + (entrant.who === 'player' ? this.primaryStateContact(state.id) : 0)));
-            const total = weights.reduce((sum, weight) => sum + weight, 0);
-            const percentages = weights.map(weight => weight / total * 100);
-            const delegates = window.ElectionSystem.apportion(allocations[index],
+        const stateResults = this.primaryContestStates(contest).map(({ state, delegates: atStake }) => {
+            const percentages = this.primaryContestShares(state, entrants, () => (this.random() - .5) * 6);
+            const delegates = window.ElectionSystem.apportion(atStake,
                 percentages.map(pct => pct >= cfg.VIABILITY_THRESHOLD ? pct : 0));
             entrants.forEach((entrant, i) => {
-                entrant.pct += percentages[i] * allocations[index] / contest.delegates;
+                entrant.pct += percentages[i] * atStake / contest.delegates;
                 entrant.delegates += delegates[i];
             });
-            return { stateId: state.id, delegates: allocations[index],
-                results: entrants.map((entrant, i) => ({ name: entrant.name, pct: percentages[i], delegates: delegates[i] })) };
+            return { stateId: state.id, delegates: atStake,
+                results: entrants.map((entrant, i) => ({ name: entrant.name, pct: percentages[i], delegates: delegates[i], viable: percentages[i] >= cfg.VIABILITY_THRESHOLD })) };
         });
         for (const entrant of entrants) {
-            if (entrant.who === 'player') p.playerDelegates += entrant.delegates;
+            if (entrant.id === 'player') p.playerDelegates += entrant.delegates;
             else entrant.rival.delegates += entrant.delegates;
         }
 
         entrants.sort((a, b) => b.pct - a.pct);
         const winner = entrants[0];
-        if (winner.who === 'player') { c.momentum += 5; c.enthusiasm += 2; }
+        if (winner.id === 'player') { c.momentum += 5; c.enthusiasm += 2; }
         else c.momentum -= 3;
 
         const result = {
@@ -1663,9 +1792,9 @@ window.GameEngine = {
             week: this.state.week,
             delegates: contest.delegates,
             stateResults,
-            results: entrants.map(e => ({ name: e.name, pct: Math.round(e.pct * 10) / 10, delegates: e.delegates, isPlayer: e.who === 'player' })),
+            results: entrants.map(e => ({ name: e.name, pct: Math.round(e.pct * 10) / 10, delegates: e.delegates, isPlayer: e.id === 'player' })),
             winnerName: winner.name,
-            playerWon: winner.who === 'player',
+            playerWon: winner.id === 'player',
         };
         p.contestHistory.push(result);
         summary.newsHeadlines.push(`${winner.name.split(' ').pop().toUpperCase()} WINS ${contest.name.toUpperCase()} — ${winner.delegates} DELEGATES`);

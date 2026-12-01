@@ -1,5 +1,64 @@
 const { test, expect } = require('@playwright/test');
 
+test('a policy rollout can suspend, survive reload, and resume through the delivery panel', async ({page}) => {
+    await page.setViewportSize({width:320,height:568});
+    await page.goto('./');
+    await page.evaluate(() => {
+        GameEngine.initGame(CandidateData.democrats[0],CandidateData.republicans[0],'campaign','arcade',2032);
+        const p = PresidencySystem.begin();
+        // This fixture isolates the approving vote and delivery decisions.
+        p.capital = 12;
+        p.calendar.completed.push('1:1','1:2');
+        GameEngine.setSeed(43);
+        PresidencySystem.chooseSignature('balance');
+        GameUI.openGoverning();
+    });
+    await page.getByRole('button',{name:/Push Legislation/}).click();
+    const legislation = page.getByRole('dialog',{name:/Legislative Calendar/});
+    const rebuild = legislation.locator('.bill-card').filter({hasText:'American Rebuild Act'});
+    const plan = rebuild.getByRole('combobox',{name:/Rollout plan/});
+    await plan.selectOption('partnership');
+    await expect(rebuild).toContainText('0.65% GDP annual cost');
+    await rebuild.getByRole('button',{name:/^PUSH IT/}).click();
+    await expect(legislation).toBeHidden();
+    const delivery = page.getByRole('region',{name:'Policy delivery',exact:true});
+    await expect(delivery).toContainText('0.65% GDP annual cost');
+    const review = delivery.getByRole('button',{name:'Review American Rebuild Act delivery'});
+    await review.click();
+    const oversight = page.getByRole('dialog',{name:/Delivery review/});
+    const layout = await oversight.locator('.policy-review-options .btn').first().evaluate(button => {
+        const [heading, description, forecast] = Array.from(button.children, child => child.getBoundingClientRect());
+        return {
+            stacked: heading.bottom < description.top && description.bottom < forecast.top,
+            fits: button.scrollWidth <= button.clientWidth,
+        };
+    });
+    expect(layout).toEqual({stacked:true, fits:true});
+    await expect(oversight.getByRole('button',{name:/Suspend rollout/})).toBeDisabled();
+    await oversight.getByRole('button',{name:'Close dialog',exact:true}).click();
+    await page.getByRole('button',{name:'ADVANCE MONTH →',exact:true}).click();
+    const narrative = page.getByRole('dialog',{name:/A law is not a delivered result/});
+    await narrative.getByRole('button',{name:/Assign an accountable delivery team/}).click();
+
+    const progress = await delivery.getByRole('progressbar').getAttribute('aria-valuenow');
+    await review.click();
+    await oversight.getByRole('button',{name:/Suspend rollout/}).click();
+    await expect(delivery).toContainText('SUSPENDED');
+    await expect(delivery).toContainText('No recurring budget impact');
+
+    await page.reload();
+    await page.locator('#continue-btn').click();
+    await expect(delivery.getByRole('progressbar')).toHaveAttribute('aria-valuenow',progress);
+    await expect(delivery).toContainText('SUSPENDED');
+    await page.getByRole('button',{name:'ADVANCE MONTH →',exact:true}).click();
+    await expect(page.locator('.pres-kicker')).toContainText('MONTH 3 OF 48');
+    await expect(delivery.getByRole('progressbar')).toHaveAttribute('aria-valuenow',progress);
+    await review.click();
+    await oversight.getByRole('button',{name:/Resume rollout/}).click();
+    await expect(delivery).toContainText('ROLLING OUT');
+    await expect(delivery).toContainText('0.65% GDP annual cost');
+});
+
 test('the governing brief forecasts the budget and posts an inline receipt', async ({page}) => {
     await page.goto('./');
     await page.evaluate(() => {

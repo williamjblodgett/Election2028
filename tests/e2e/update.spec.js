@@ -2,6 +2,7 @@ const { test, expect } = require('@playwright/test');
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const releaseLabel = `Election 2028 · ${require('../../package.json').version.split('.').slice(0, 2).join('.')}`;
 
 test.describe('release-to-release updates', () => {
   test.use({ serviceWorkers: 'allow' });
@@ -23,7 +24,7 @@ test.describe('release-to-release updates', () => {
       } else if (relative === 'index.html' && release === 'old') {
         body = Buffer.from(body.toString().replace('Up to 96 governing months', 'OLD RELEASE SHELL'));
       } else if (/^js\/game\.[a-f0-9]+\.js$/.test(relative) && release === 'old') {
-        body = Buffer.from(body.toString().replace('Election 2028 · 2.2', 'Election 2028 · OLD RELEASE'));
+        body = Buffer.from(body.toString().replace(releaseLabel, 'Election 2028 · OLD RELEASE'));
       } else if (/^css\/styles\.[a-f0-9]+\.css$/.test(relative)) {
         body = Buffer.concat([body, Buffer.from(`\nbody { --release-marker: ${release}; }`)]);
       }
@@ -57,14 +58,14 @@ test.describe('release-to-release updates', () => {
       await expect(page.locator('.update-ready')).toHaveCount(0);
       expect(await page.evaluate(() => getComputedStyle(document.body).getPropertyValue('--release-marker').trim())).toBe('new');
       await page.getByRole('button', { name: 'CREDITS', exact: true }).click();
-      await expect(page.getByRole('heading', { name: 'Election 2028 · 2.2', exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { name: releaseLabel, exact: true })).toBeVisible();
       expect(await page.evaluate(() => localStorage.getItem('upgrade-test-record'))).toBe('preserve this career');
 
       await context.setOffline(true);
       await page.reload();
       await expect(page.getByText('Up to 96 governing months', { exact: true })).toBeVisible();
       await page.getByRole('button', { name: 'CREDITS', exact: true }).click();
-      await expect(page.getByRole('heading', { name: 'Election 2028 · 2.2', exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { name: releaseLabel, exact: true })).toBeVisible();
     } finally {
       await context.setOffline(false);
       await page.close();
